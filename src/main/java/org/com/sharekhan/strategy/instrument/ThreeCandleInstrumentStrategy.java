@@ -68,7 +68,7 @@ public class ThreeCandleInstrumentStrategy {
         var bars=!instrument.commodity()?equityData.candles(underlying,now)
                 :source==NaturalGasCandleSource.SHOONYA_TPS?commodityData.shoonyaCandles(underlying,now)
                 :commodityData.candles(underlying.getScripCode(),now);
-        var check=NiftyThreeCandleRules.check(bars,now,instrument.open(),instrument.entryCutoff(),underlying.getTickSize());
+        var check=NiftyThreeCandleRules.check(bars,now,instrument.open(),instrument.entryCutoff(),instrument.breakoutIncrement());
         var signal=check.signal();
         if(signal==null)return waiting(request,check.reason()+dataContext);
         if(prior.stream().anyMatch(t->t.getEntryAt()!=null&&t.getActualEntryPrice()!=null&&signal.side().equals(t.getOptionType())

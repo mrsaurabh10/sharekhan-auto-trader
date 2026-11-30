@@ -14,6 +14,18 @@ share a run or candle cache. The common picker and resolver are reusable; only
 Three Candles is migrated in this change. Other strategies keep their existing
 selection and trading rules.
 
+## Reference indices and tradable contracts
+
+Spot/index rows supply reference identity and prices; their lot size does not size
+an option position. The selected option contract supplies the trading lot. For
+index options (master type OI), an index row without a tick uses the strategy's
+existing 0.05 reference breakout increment. This is a strategy increment, not a
+claim that the spot index itself trades on a tick grid. Stocks require their
+explicit positive reference tick; MCX futures still require positive lot/tick
+metadata. Explicit invalid ticks are rejected everywhere. Missing NSE/BSE option
+ticks are accepted consistently with the standard execution pipeline, which uses
+its existing 0.05 order-price grid; no master rows are rewritten or lot sizes guessed.
+
 ## Commodity candle provider
 
 The generic path honors the existing commodity data policy for the selected account:

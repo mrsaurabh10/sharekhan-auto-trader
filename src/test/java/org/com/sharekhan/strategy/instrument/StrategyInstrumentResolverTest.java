@@ -80,4 +80,36 @@ class StrategyInstrumentResolverTest {
                 row(2,"MX","NATURALGAS","OS",expiry,"PE",300d),row(3,"MX","OLD","OS",expired,"CE",300d)));
         assertEquals(List.of("NATURALGAS"),resolver.symbols("MCX"));verify(scripts).findByExchangeIgnoreCase("MX");
     }
+
+    @Test void sensexReferenceIndexNeedsNoTradingLotOrTickAndOptionsUseTheirOwnLotSize() {
+        var index=row(999901,"BC","SENSEX","EQ",null,"",0d);index.setLotSize(0);index.setTickSize(null);
+        var ce=row(1179046,"BF","SENSEX","OI","03/12/2026","CE",84000d);ce.setLotSize(20);ce.setTickSize(null);
+        var pe=row(1179047,"BF","SENSEX","OI","03/12/2026","PE",84000d);pe.setLotSize(20);pe.setTickSize(null);
+        when(scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("BC","SENSEX")).thenReturn(List.of(index));
+        when(scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("BF","SENSEX")).thenReturn(List.of(ce,pe));
+        var resolved=resolver.resolve("BSE","SENSEX",day);
+        assertSame(index,resolved.underlying());assertEquals(.05,resolved.breakoutIncrement());
+        assertSame(ce,resolved.atm("CE",84010));assertSame(pe,resolved.atm("PE",84010));
+        assertEquals(20,resolved.atm("CE",84010).getLotSize());
+        assertEquals(0,index.getLotSize());assertNull(index.getTickSize());assertNull(ce.getTickSize());
+        ce.setLotSize(0);assertThrows(IllegalArgumentException.class,()->resolved.atm("CE",84010));
+        ce.setLotSize(20);ce.setTickSize(0d);assertThrows(IllegalArgumentException.class,()->resolved.atm("CE",84010));
+        index.setTickSize(0d);assertThrows(IllegalArgumentException.class,()->resolver.resolve("BSE","SENSEX",day));
+    }
+    @Test void cashStocksUseTheirPriceTickButNeverTheirZeroLotForOptionSizing() {
+        var spot=row(1,"NC","SHARED","EQ",null,"",0d);spot.setLotSize(0);spot.setTickSize(.01);
+        var option=row(2,"NF","SHARED","OS","03/12/2026","CE",300d);option.setLotSize(500);option.setTickSize(null);
+        when(scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("NC","SHARED")).thenReturn(List.of(spot));
+        when(scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("NF","SHARED")).thenReturn(List.of(option));
+        var resolved=resolver.resolve("NSE","SHARED",day);assertEquals(.01,resolved.breakoutIncrement());assertEquals(500,resolved.atm("CE",300).getLotSize());
+        spot.setTickSize(null);assertThrows(IllegalArgumentException.class,()->resolver.resolve("NSE","SHARED",day));
+    }
+    @Test void niftyIndexReferenceUsesTheExistingIndexIncrementWithoutMutatingItsMasterRow() {
+        var index=row(20000,"NC","NIFTY","EQ",null,"",0d);index.setLotSize(0);index.setTickSize(null);
+        var option=row(2,"NF","NIFTY","OI","01/12/2026","CE",26000d);option.setLotSize(65);
+        when(scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("NC","NIFTY")).thenReturn(List.of(index));
+        when(scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("NF","NIFTY")).thenReturn(List.of(option));
+        var resolved=resolver.resolve("NSE","NIFTY",day);assertEquals(.05,resolved.breakoutIncrement());assertEquals(65,resolved.atm("CE",26000).getLotSize());
+        assertNull(index.getTickSize());assertEquals(0,index.getLotSize());
+    }
 }
