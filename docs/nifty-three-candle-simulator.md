@@ -14,6 +14,17 @@ share a run or candle cache. The common picker and resolver are reusable; only
 Three Candles is migrated in this change. Other strategies keep their existing
 selection and trading rules.
 
+## Commodity candle provider
+
+The generic path honors the existing commodity data policy for the selected account:
+Simulator uses its configured candle provider (including SHOONYA_TPS), and broker
+accounts retain their configured adapter policy. With Shoonya selected, the existing
+loader retains the Sharekhan prior-session EMA seed and uses only completed Shoonya
+bars for today. It never substitutes tick-built current bars when that provider has
+missing data. The 200-bar warmup, full-session continuity, three-candle signal and
+entry-session guards remain unchanged. Waiting messages identify the selected
+commodity candle source, including after the entry cutoff without fetching candles.
+
 ## Generic execution
 
 Requests with an explicit exchange use one common evaluation path and the existing

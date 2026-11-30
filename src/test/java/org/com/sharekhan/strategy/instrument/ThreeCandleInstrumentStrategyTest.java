@@ -24,13 +24,14 @@ class ThreeCandleInstrumentStrategyTest {
     final TriggerTradeRequestRepository requests=mock(TriggerTradeRequestRepository.class);
     final TriggeredTradeSetupRepository trades=mock(TriggeredTradeSetupRepository.class);
     final NaturalGasMarketData commodity=mock(NaturalGasMarketData.class);
+    final NaturalGasDataPolicy dataPolicy=new NaturalGasDataPolicy(NaturalGasDataMode.FULL_SESSION,NaturalGasCandleSource.SHOONYA_TPS);
     final NiftyThreeCandleMarketData equity=mock(NiftyThreeCandleMarketData.class);
     final QuoteCacheService quotes=mock(QuoteCacheService.class);
     final TradeExecutionService execution=mock(TradeExecutionService.class);
     final StrategySupport support=mock(StrategySupport.class);
     final NseMarketCalendar calendar=mock(NseMarketCalendar.class);
     final StrategyRunCoordinator runs=mock(StrategyRunCoordinator.class);
-    final ThreeCandleInstrumentStrategy strategy=new ThreeCandleInstrumentStrategy(resolver,brokers,requests,trades,commodity,equity,quotes,execution,support,calendar,runs);
+    final ThreeCandleInstrumentStrategy strategy=new ThreeCandleInstrumentStrategy(resolver,brokers,requests,trades,commodity,dataPolicy,equity,quotes,execution,support,calendar,runs);
     final LocalDate day=LocalDate.of(2026,11,30);
     final LocalDateTime now=day.atTime(19,1);
     final Instant instant=now.atZone(NiftyThreeCandleRules.IST).toInstant();
@@ -54,6 +55,7 @@ class ThreeCandleInstrumentStrategyTest {
         instrument=new StrategyInstrumentResolver.Instrument("MX","NATURALGAS",future,List.of(option),LocalDate.of(2026,12,24),LocalTime.of(9,0),LocalTime.of(23,0),LocalTime.of(23,20));
         when(resolver.resolve("MX","NATURALGAS",day)).thenReturn(instrument);
         when(brokers.findById(2L)).thenReturn(Optional.of(BrokerCredentialsEntity.builder().appUserId(1L).active(true).brokerName("Simulator").build()));
+        when(commodity.shoonyaCandles(future,now)).thenReturn(bars(false));
         when(commodity.candles(1,now)).thenReturn(bars(false));
         double price=NiftyThreeCandleRules.check(bars(false),now,instrument.open(),instrument.entryCutoff(),.1).signal().trigger();
         when(quotes.getSnapshot(1)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(1).lastTradedPrice(price)
@@ -127,7 +129,7 @@ class ThreeCandleInstrumentStrategyTest {
     }
 
     @Test void bearishCommodityUsesTheSameRulesAndRoutesThePeContract() {
-        option.setOptionType("PE");when(commodity.candles(1,now)).thenReturn(bars(true));
+        option.setOptionType("PE");when(commodity.shoonyaCandles(future,now)).thenReturn(bars(true));
         var signal=NiftyThreeCandleRules.check(bars(true),now,instrument.open(),instrument.entryCutoff(),.1).signal();
         when(quotes.getSnapshot(1)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(1).lastTradedPrice(signal.trigger())
                 .lastLtpAt(instant).ltpSource("SHAREKHAN_WS").ltpExchange("MX").ltpProviderIdentity("scrip:1").build()));
@@ -145,4 +147,34 @@ class ThreeCandleInstrumentStrategyTest {
         assertFalse(signal.inWindow(day.atTime(23,0),LocalTime.of(23,0)));
     }
 
+
+    @Test void simulatorUsesConfiguredShoonyaBarsInsteadOfGappySharekhanBars() {
+        var missing=bars(false);missing.removeIf(c->c.date().equals(day)&&c.time().equals(LocalTime.of(10,10)));
+        when(commodity.candles(1,now)).thenReturn(missing);
+        var result=strategy.apply(request,now);
+        assertEquals("triggered",result.getStatus());
+        verify(commodity).shoonyaCandles(future,now);verify(commodity,never()).candles(anyInt(),any());
+    }
+    @Test void configuredSharekhanSourceIsRetainedForBrokerAccountsAndStillRejectsGaps() {
+        when(brokers.findById(2L)).thenReturn(Optional.of(BrokerCredentialsEntity.builder().appUserId(1L).active(true).brokerName("Sharekhan").build()));
+        var missing=bars(false);missing.removeIf(c->c.date().equals(day)&&c.time().equals(LocalTime.of(10,10)));
+        when(commodity.candles(1,now)).thenReturn(missing);
+        var result=strategy.apply(request,now);
+        assertEquals("waiting",result.getStatus());assertTrue(result.getMessage().contains("expected 10:10"));
+        assertTrue(result.getMessage().contains("candleSource=SHAREKHAN_LIVE"));
+        verify(commodity).candles(1,now);verify(commodity,never()).shoonyaCandles(any(),any());verify(support,never()).executeTriggeredTrade(any());
+    }
+    @Test void missingConfiguredShoonyaBarsDoNotFallBackToSharekhanOrBypassWarmup() {
+        when(commodity.shoonyaCandles(future,now)).thenReturn(List.of());
+        var result=strategy.apply(request,now);
+        assertEquals("waiting",result.getStatus());assertTrue(result.getMessage().contains("0/200"));
+        assertTrue(result.getMessage().contains("candleSource=SHOONYA_TPS"));
+        verify(commodity,never()).candles(anyInt(),any());verify(support,never()).executeTriggeredTrade(any());
+    }
+
+    @Test void selectedSourceIsVisibleAfterCutoffWithoutLoadingCandlesOrSubmittingOrders() {
+        var result=strategy.apply(request,day.atTime(23,0));
+        assertEquals("waiting",result.getStatus());assertTrue(result.getMessage().contains("entry session; candleSource=SHOONYA_TPS"));
+        verifyNoInteractions(commodity,equity,execution,support);
+    }
 }

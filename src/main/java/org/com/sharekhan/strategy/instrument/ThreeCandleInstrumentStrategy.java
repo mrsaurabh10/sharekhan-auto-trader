@@ -23,6 +23,7 @@ public class ThreeCandleInstrumentStrategy {
     private final TriggerTradeRequestRepository requests;
     private final TriggeredTradeSetupRepository trades;
     private final NaturalGasMarketData commodityData;
+    private final NaturalGasDataPolicy commodityDataPolicy;
     private final NiftyThreeCandleMarketData equityData;
     private final QuoteCacheService quotes;
     private final TradeExecutionService execution;
@@ -35,9 +36,7 @@ public class ThreeCandleInstrumentStrategy {
     private static final List<TriggeredTradeStatus> PENDING=List.of(TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION,
             TriggeredTradeStatus.ENTRY_SUBMITTING,TriggeredTradeStatus.TRIGGERED,TriggeredTradeStatus.FAILED);
     public void validateConfiguration(StrategyApplyRequest request) {
-        var broker=brokers.findById(request.getBrokerCredentialsId()==null?-1:request.getBrokerCredentialsId())
-                .filter(b->request.getUserId()!=null&&Objects.equals(b.getAppUserId(),request.getUserId())&&Boolean.TRUE.equals(b.getActive()))
-                .orElseThrow(()->new IllegalArgumentException("Choose an active owned broker account"));
+        var broker=ownedBroker(request);
         String name=Objects.toString(broker.getBrokerName(),"").toUpperCase(Locale.ROOT);
         // These are existing execution adapter capabilities, independent of the signal rules.
         if("MX".equals(request.getExchange())&&!Set.of("SIMULATOR","SHAREKHAN").contains(name))
@@ -48,8 +47,10 @@ public class ThreeCandleInstrumentStrategy {
     }
     public synchronized StrategyApplyResponse apply(StrategyApplyRequest request,LocalDateTime now) {
         var instrument=resolver.resolve(request.getExchange(),request.getSymbol(),now.toLocalDate());
+        var source=instrument.commodity()?commodityDataPolicy.sourceForBroker(ownedBroker(request).getBrokerName()):null;
+        String dataContext=source==null?"":"; candleSource="+source;
         if(!tradingDay(instrument,now)||now.toLocalTime().isBefore(instrument.open().plusMinutes(15))
-                ||!now.toLocalTime().isBefore(instrument.entryCutoff()))return waiting(request,"Waiting for the selected exchange's entry session");
+                ||!now.toLocalTime().isBefore(instrument.entryCutoff()))return waiting(request,"Waiting for the selected exchange's entry session"+dataContext);
         var prior=owned(request);
         if(prior.stream().anyMatch(t->t.getStatus()==null||!FLAT.contains(t.getStatus())||uncertain(t.getReason())))
             return waiting(request,"An existing position or uncertain entry for this instrument needs reconciliation");
@@ -64,10 +65,12 @@ public class ThreeCandleInstrumentStrategy {
         var underlying=instrument.underlying();
         if(instrument.commodity())commodityData.watch(underlying.getScripCode());
         execution.warmUpSpotLtp(underlying,"Three Candles selected underlying");
-        var bars=instrument.commodity()?commodityData.candles(underlying.getScripCode(),now):equityData.candles(underlying,now);
+        var bars=!instrument.commodity()?equityData.candles(underlying,now)
+                :source==NaturalGasCandleSource.SHOONYA_TPS?commodityData.shoonyaCandles(underlying,now)
+                :commodityData.candles(underlying.getScripCode(),now);
         var check=NiftyThreeCandleRules.check(bars,now,instrument.open(),instrument.entryCutoff(),underlying.getTickSize());
         var signal=check.signal();
-        if(signal==null)return waiting(request,check.reason());
+        if(signal==null)return waiting(request,check.reason()+dataContext);
         if(prior.stream().anyMatch(t->t.getEntryAt()!=null&&t.getActualEntryPrice()!=null&&signal.side().equals(t.getOptionType())
                 &&!t.getEntryAt().isBefore(signal.colourRunStart())&&t.getEntryAt().isBefore(signal.end().plusMinutes(5))))
             return waiting(request,"This colour run already has a filled trade");
@@ -102,6 +105,11 @@ public class ThreeCandleInstrumentStrategy {
         return StrategyApplyResponse.builder().templateId(NiftyThreeCandleRules.TEMPLATE).symbol(instrument.symbol()).direction(signal.side())
                 .status("triggered").message("ATM "+signal.side()+" entry requested; fixed C3 underlying stop and 1R target; selected broker execution applies.")
                 .triggerRequest(trigger).tradeRequest(trade).breakoutClose(entry).build();
+    }
+    private BrokerCredentialsEntity ownedBroker(StrategyApplyRequest request) {
+        return brokers.findById(request.getBrokerCredentialsId()==null?-1:request.getBrokerCredentialsId())
+                .filter(b->request.getUserId()!=null&&Objects.equals(b.getAppUserId(),request.getUserId())&&Boolean.TRUE.equals(b.getActive()))
+                .orElseThrow(()->new IllegalArgumentException("Choose an active owned broker account"));
     }
     private boolean tradingDay(StrategyInstrumentResolver.Instrument instrument,LocalDateTime now) {
         return instrument.commodity()?NaturalGasSession.entryAllowed(now):calendar.isTradingDay(now.toLocalDate());
