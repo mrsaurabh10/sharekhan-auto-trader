@@ -111,7 +111,8 @@
     <link rel="stylesheet" href="/portal/admin-layout.css?v=2">
     <script src="/portal/legacy-theme.js" defer></script>
 <link rel="stylesheet" href="/strategy-runs.css?v=20261019-compact-trades">
-<script src="/strategy-runs.js?v=20261124-nifty-lots" defer></script>
+<script src="/strategy-instruments.js?v=20261130" defer></script>
+<script src="/strategy-runs.js?v=20261130-instrument-picker" defer></script>
 <link rel="stylesheet" href="/portal/option-picker.css?v=20261020-options">
 <script src="/portal/option-picker.js?v=20261020-options-selection-fix" defer></script>
 </head>
@@ -167,6 +168,11 @@
                         </div>
                         <div class="form-row"><label class="inline small" for="strategyBroker">Broker account</label>
                             <select id="strategyBroker" required><option value="">Select a user first</option></select>
+                        </div>
+                        <div id="strategyInstrumentPicker" class="grid-span-all" hidden>
+                            <label>Exchange<select data-instrument-exchange disabled><option value="NC">NSE</option><option value="BC">BSE</option><option value="MX">MCX</option></select></label>
+                            <label>Symbol<select data-instrument-symbol disabled><option value="">Select a symbol</option></select></label>
+                            <small data-instrument-status role="status"></small>
                         </div>
                         <div class="form-row"><label class="inline small" for="strategySymbol">Symbol</label>
                             <input id="strategySymbol" placeholder="e.g. NIFTY, RELIANCE; use commas/new lines for manual F&O lists">
@@ -504,6 +510,6 @@
 </div>
 
 <script src="https://unpkg.com/lightweight-charts@5.2.0/dist/lightweight-charts.standalone.production.js" defer></script>
-<script src="/admin-dashboard.js?v=20261125-analytics-pdf" defer></script>
+<script src="/admin-dashboard.js?v=20261130-instrument-picker" defer></script>
 </body>
 </html>

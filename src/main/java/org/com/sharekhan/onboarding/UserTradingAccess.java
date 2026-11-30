@@ -82,7 +82,8 @@ public class UserTradingAccess {
     public void scope(StrategyApplyRequest request) {
         if (current.isAdmin()) return;
         request.setUserId(current.requireAppUserId());
-        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(request.getTemplateId())) {
+        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(request.getTemplateId())
+                && !org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.generic(request)) {
             var broker=owned(request.getBrokerCredentialsId());
             if(!Boolean.TRUE.equals(broker.getActive()) || !"SIMULATOR".equalsIgnoreCase(broker.getBrokerName()))
                 throw new ResponseStatusException(BAD_REQUEST,"Choose an active owned Simulator account");

@@ -32,7 +32,8 @@ public class WebSocketLifecycleScheduler {
         if(!inWindow && !now.isBefore(LocalTime.of(8,55)) && now.isBefore(START_TIME)
                 && dateTime.getDayOfWeek()!=java.time.DayOfWeek.SATURDAY && dateTime.getDayOfWeek()!=java.time.DayOfWeek.SUNDAY) {
             inWindow=subscriptions.findByStatusInOrderByIdDesc(java.util.List.of("ACTIVE","TRIGGERED")).stream()
-                    .anyMatch(s->org.com.sharekhan.strategy.mcx.NaturalGasSession.isTemplate(s.getTemplateId()))
+                    .anyMatch(s->org.com.sharekhan.strategy.mcx.NaturalGasSession.isTemplate(s.getTemplateId())
+                            ||org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.commoditySelection(s.getTemplateId(),s.getExchange()))
                     || (feedDemand!=null && feedDemand.getActiveScripKeys().stream().anyMatch(k->k.startsWith("MX")));
         }
 

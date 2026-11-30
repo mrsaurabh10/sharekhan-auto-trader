@@ -59,7 +59,7 @@
           const sources=node('span',null,'run-sources');sources.setAttribute('aria-label','Trade sources');
           for(const source of new Set(view.positions.length ? view.positions.map(leg=>sourceName(leg.source)) : ['Unspecified'])) sources.append(sourceTag(source));
           summary.append(sources);
-          details.append(node('p','Run '+run.id.slice(0,10)+' · '+run.symbol+' · broker #'+run.brokerCredentialsId+' · '+pnl.openPositions+' open · '+view.requests+' requests','muted'));
+          details.append(node('p','Run '+run.id.slice(0,10)+' · '+(run.exchange ? run.exchange+' · ' : '')+run.symbol+' · broker #'+run.brokerCredentialsId+' · '+pnl.openPositions+' open · '+view.requests+' requests','muted'));
           const averaging=run.templateId==='MCX_NATURALGAS_TREND_AVERAGING';
           const niftyThree=run.templateId==='NIFTY_THREE_CANDLE_ATM';
           const values=node('div',null,'run-pnl');
@@ -69,7 +69,7 @@
           if(run.riskSettings) {
             const scale=run.riskSettings.amountMode==='PER_LOT' ? (run.lots||1) : 1;
             const rules=fields.filter(([key])=>run.riskSettings[key]!=null).map(([key,label])=>label+' '+money(run.riskSettings[key]*scale)).join(' · ');
-            details.append(node('p',(niftyThree?'Daily paper-net loss control (total ₹): ':averaging?'Basket paper-net target / daily loss allowance (₹): ':'Run controls (total gross ₹): ')+rules,'muted'));
+            details.append(node('p',(niftyThree?(run.exchange?'Daily loss control (total ₹): ':'Daily paper-net loss control (total ₹): '):averaging?'Basket paper-net target / daily loss allowance (₹): ':'Run controls (total gross ₹): ')+rules,'muted'));
           }
           if(averaging)details.append(node('p',view.pnlBasis||'Paper cost reserve; not broker-reconciled MCX fees.','muted'));
           details.append(node('p',run.message||'','muted'));
@@ -118,7 +118,7 @@
     const lots=Number(value);
     if(!Number.isInteger(lots) || lots<1 || lots>1000)throw new Error('Choose between 1 and 1000 lots.');
     await api('/api/strategies/start','POST',{
-      templateId:row.templateId,symbol:'NIFTY',userId:row.appUserId,brokerCredentialsId:row.brokerCredentialsId,
+      templateId:row.templateId,symbol:row.symbol || 'NIFTY',exchange:row.exchange || null,userId:row.appUserId,brokerCredentialsId:row.brokerCredentialsId,
       source:row.source,lots,intraday:true,riskSettings:{amountMode:'PER_LOT',maxLoss:3000}
     });
     return true;
@@ -127,7 +127,7 @@
     if(!container)return;
     for(const element of container.querySelectorAll('legend,small')) {
       if(!element.dataset.originalText)element.dataset.originalText=element.textContent;
-      if(enabled)element.textContent=element.tagName==='LEGEND'?'Nifty daily loss control':'₹3,000 per lot per trading day across CE and PE, including estimated charges. Total daily limit = ₹3,000 × selected lots. Entries stop for the day once the limit is reached. Existing positions keep their filled quantity.';
+      if(enabled)element.textContent=element.tagName==='LEGEND'?'Three Candles loss control':'₹3,000 per lot across CE and PE. Equities include estimated charges; MCX uses gross P&L because its fees are unavailable. Total daily limit = ₹3,000 × selected lots. Entries stop for the day once the limit is reached. Existing positions keep their filled quantity.';
     }
   }
   function readRisk(container) {

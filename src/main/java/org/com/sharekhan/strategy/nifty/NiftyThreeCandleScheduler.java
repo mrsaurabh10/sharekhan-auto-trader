@@ -25,7 +25,6 @@ public class NiftyThreeCandleScheduler {
         // Existing positions remain managed even after a subscription is paused/cancelled.
         for(var t:trades.findBySourceAndStatusIn(NiftyThreeCandleRules.SOURCE,List.of(org.com.sharekhan.enums.TriggeredTradeStatus.EXECUTED)))try{paper.evaluate(t.getId());}
         catch(RuntimeException failure){log.warn("Nifty paper exit {} awaiting data: {}",t.getId(),failure.getMessage());}
-        if(now.toLocalTime().isBefore(LocalTime.of(9,30)) || !now.toLocalTime().isBefore(LocalTime.of(15,30)))return;
         for(var s:subscriptions.findByStatusInOrderByIdDesc(List.of("ACTIVE","TRIGGERED"))){
             if(!NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(s.getTemplateId()))continue;
             try{

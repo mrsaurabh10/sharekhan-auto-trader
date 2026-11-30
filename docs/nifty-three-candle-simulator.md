@@ -1,3 +1,81 @@
+# Three Candles — exchange and symbol selection
+
+The portal and admin form now share an exchange → symbol dropdown. The catalogue
+comes from the instrument master and shows option underlyings on NSE, BSE or MCX.
+`NGAS` is accepted by the API as an alias for `NATURALGAS`. Other listed symbols do
+not require a code whitelist. A selected symbol must have a uniquely resolved
+underlying, eligible listed options, and valid tick/lot metadata; missing data
+blocks evaluation with a reason.
+
+`exchange` is persisted on strategy subscriptions and runs. It is part of both
+enrollment matching and generic run identity. Scheduled evaluation and “Change
+lots” preserve the selected market; equal symbols on different exchanges cannot
+share a run or candle cache. The common picker and resolver are reusable; only
+Three Candles is migrated in this change. Other strategies keep their existing
+selection and trading rules.
+
+## Generic execution
+
+Requests with an explicit exchange use one common evaluation path and the existing
+standard request/order/run pipeline. The selected account determines the execution
+adapter, including Simulator. Existing account ownership, readiness, adapter and
+execution checks still apply. MCX currently requires the existing Simulator or
+Sharekhan adapter; unsupported adapters are rejected explicitly.
+
+NSE/BSE use the selected cash/index underlying and matching NF/BF options. MCX uses
+futures candles: choose the nearest eligible option expiry after today, then the
+nearest listed future expiring on or after that expiry for the same exchange and
+symbol. Missing or duplicate underlying mappings fail closed. This is a mapping
+from the current master, not an assertion of exchange-certified contract linkage;
+contracts whose linkage cannot be inferred from that ordering need a dedicated
+adapter before use. No fallback to a different symbol or exchange is permitted.
+
+The signal rules are the existing three same-colour completed five-minute candles
+and matching EMA20 direction, with at least 200 seed observations and a contiguous
+current session. Enter in the fourth candle only, one underlying tick beyond C3;
+stop at C3's opposite extreme and target 1R from the observed underlying entry.
+The selected exchange session and underlying tick replace the Nifty constants.
+Generic subscriptions keep the fixed C3/1R bracket and have no Nifty-specific
+50-point swing trailing. Normal execution/exit semantics, including broker fills,
+apply; generic results must not be assumed equal to the older paper model.
+
+Fresh exact underlying and option books plus displayed full ask quantity are
+required before submission. A server-authored signal decision is persisted through
+the normal pipeline; first submission and subsequent entry repricing recheck the
+fourth-candle window, underlying identity, quote age and breakout/bracket. An entry
+submitted before cancellation can still fill at the broker and remains subject to
+normal reconciliation. One unresolved position per instrument/account and one filled
+trade per completed colour run are enforced from the persisted ledger. Generic and
+legacy Nifty fills share the account's Nifty ledger.
+
+NSE/BSE entries run from 09:30 (first complete triple) until 15:30, with session close
+requested at 15:30. MCX uses the existing commodity session adapter: 09:00 candles,
+first triple at 09:15, entries before 23:00, and close requested from 23:20 IST.
+Feed collection is retained before entry time and for open positions after pause.
+The existing session calendar/data coverage checks still apply; no new exchange
+holiday or seasonal-session calendar is introduced.
+
+The daily loss control remains ₹3,000 × original selected lots across CE/PE for the
+instrument and broker account. The shared run coordinator handles closures. The
+generic daily ledger includes app-estimated charges for equities; MCX P&L excludes
+fees because the existing MCX fee model is unavailable. This is an observed loss
+trigger, not a guaranteed loss cap or evidence of profitability.
+
+New nullable `exchange` columns are needed on `strategy_subscriptions` and
+`strategy_runs`; the existing Hibernate schema-update configuration creates them
+on rollout. Existing rows remain null. No rollout, subscription activation or
+broker order is part of this source change.
+
+## Legacy Nifty compatibility
+
+The existing template ID `NIFTY_THREE_CANDLE_ATM` is retained. Existing Nifty
+subscriptions/requests with no exchange keep their original Simulator execution,
+swing trailing and persisted run identity. Changing their lot size does not
+implicitly migrate them. New dropdown configurations always supply an exchange
+and use generic execution. The historical implementation is documented below.
+
+---
+
 # Nifty Three Candles
 
 Template: `NIFTY_THREE_CANDLE_ATM`; source: `strategy:NIFTY_THREE_CANDLE_ATM`.

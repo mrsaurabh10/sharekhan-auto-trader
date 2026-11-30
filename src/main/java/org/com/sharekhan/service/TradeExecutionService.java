@@ -1503,10 +1503,10 @@ public class TradeExecutionService {
         }
 
         if (org.com.sharekhan.strategy.mcx.NaturalGasSession.owns(request.getSource())) {
-            var exact = scriptMasterRepository.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("MX", "NATURALGAS").stream()
+            var exact = scriptMasterRepository.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("MX", org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.COMMODITY_SOURCE.equalsIgnoreCase(request.getSource())?request.getInstrument():"NATURALGAS").stream()
                     .filter(r -> Objects.equals(r.getExpiry(), request.getExpiry()) && Objects.equals(r.getOptionType(), request.getOptionType())
                             && Objects.equals(r.getStrikePrice(), request.getStrikePrice())).toList();
-            if (exact.size() != 1) throw new InvalidTradeRequestException("Exact MCX Natural Gas contract is missing or ambiguous");
+            if (exact.size() != 1) throw new InvalidTradeRequestException("Exact MCX option contract is missing or ambiguous");
             return exact.get(0);
         }
         String instrument = request.getInstrument();
@@ -3009,7 +3009,30 @@ public class TradeExecutionService {
         log.info("FNO_ENTRY_RR_POLICY | minRewardRisk=1.10 | maxSpotAgeMs=5000 | levels=ORIGINAL | accounts=LIVE_AND_SIMULATOR");
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private org.com.sharekhan.strategy.instrument.StrategyInstrumentResolver threeCandleInstruments;
+
+    private boolean validThreeCandleEntry(TriggeredTradeSetupEntity trade) {
+        var quote=trade.getSpotScripCode()==null?null:quoteCacheService.getSnapshot(trade.getSpotScripCode()).orElse(null);
+        var now=LocalDateTime.now(entryClock);
+        if(!org.com.sharekhan.strategy.instrument.ThreeCandleEntryGuard.valid(trade,quote,now)||threeCandleInstruments==null)return false;
+        try {
+            String exchange=switch(trade.getExchange()){case "MX"->"MX";case "BF"->"BC";case "NF"->"NC";default->"";};
+            var instrument=threeCandleInstruments.resolve(exchange,trade.getSymbol(),now.toLocalDate());
+            var option=instrument.atm(trade.getOptionType(),quote.getLastTradedPrice());
+            return Objects.equals(instrument.underlying().getScripCode(),trade.getSpotScripCode())
+                    &&Objects.equals(option.getScripCode(),trade.getScripCode())&&Objects.equals(option.getExpiry(),trade.getExpiry())
+                    &&Objects.equals(option.getStrikePrice(),trade.getStrikePrice());
+        }catch(RuntimeException unavailable){return false;}
+    }
+
     private FnoMoverEntryRiskPolicy.Check checkFnoEntryRisk(TriggeredTradeSetupEntity trade) {
+        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource())) {
+            var quote=trade.getSpotScripCode()==null?null:quoteCacheService.getSnapshot(trade.getSpotScripCode()).orElse(null);
+            boolean valid=validThreeCandleEntry(trade);
+            return new FnoMoverEntryRiskPolicy.Check(true,valid,valid?null:"THREE_CANDLE_SIGNAL_EXPIRED_OR_INVALID",quote==null?null:quote.getLastTradedPrice(),null);
+        }
         if (!FnoMoverEntryRiskPolicy.owns(trade))
             return FnoMoverEntryRiskPolicy.evaluate(trade, null, null, null);
         if (!FnoMoverEntrySignal.valid(trade.getStrategyDecision(), LocalDateTime.now(entryClock))) {
@@ -3053,6 +3076,9 @@ public class TradeExecutionService {
                                                        BrokerContext ctx,
                                                        BrokerService brokerService,
                                                        boolean chaseEntryUntilExecuted) {
+        if (org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trigger.getSource())
+                && !validThreeCandleEntry(trigger))
+            throw new EntryNotReadyException("Three-candle entry window, exact underlying quote or breakout is no longer valid");
         if (org.com.sharekhan.strategy.SpotAtrPreviousDayBigTradePlusSellStrategy.isSell(trigger.getSource())) {
             // BTP cash shorts retain their strategy limit and broker-managed exits.
             if (!(brokerService instanceof org.com.sharekhan.service.broker.SharekhanBrokerService)) {

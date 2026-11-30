@@ -1,0 +1,43 @@
+package org.com.sharekhan.service;
+
+import org.com.sharekhan.cache.QuoteCacheService;
+import org.com.sharekhan.entity.*;
+import org.com.sharekhan.exception.EntryNotReadyException;
+import org.com.sharekhan.service.broker.BrokerService;
+import org.com.sharekhan.strategy.instrument.*;
+import org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.time.*;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class TradeExecutionServiceThreeCandleTest {
+    @Test void entryPlacementAndRepricingRejectExpiredSignalsAndChangedAtmContracts() {
+        var service=mock(TradeExecutionService.class,CALLS_REAL_METHODS);var quotes=mock(QuoteCacheService.class);
+        var resolver=mock(StrategyInstrumentResolver.class);var broker=mock(BrokerService.class);
+        var now=LocalDateTime.of(2026,11,30,19,1);var instant=now.atZone(NiftyThreeCandleRules.IST).toInstant();
+        ReflectionTestUtils.setField(service,"entryClock",Clock.fixed(instant,NiftyThreeCandleRules.IST));
+        ReflectionTestUtils.setField(service,"quoteCacheService",quotes);ReflectionTestUtils.setField(service,"threeCandleInstruments",resolver);
+        var future=ScriptMasterEntity.builder().scripCode(1).build();
+        var option=ScriptMasterEntity.builder().scripCode(2).optionType("CE").expiry("24/12/2026").strikePrice(300d).lotSize(1250).tickSize(.1).build();
+        var selected=new StrategyInstrumentResolver.Instrument("MX","NATURALGAS",future,List.of(option),LocalDate.of(2026,12,24),LocalTime.of(9,0),LocalTime.of(23,0),LocalTime.of(23,20));
+        when(resolver.resolve("MX","NATURALGAS",now.toLocalDate())).thenReturn(selected);
+        when(quotes.getSnapshot(1)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(1).lastTradedPrice(300.2)
+                .lastLtpAt(instant).ltpSource("SHAREKHAN_WS").ltpExchange("MX").ltpProviderIdentity("scrip:1").build()));
+        var trade=TriggeredTradeSetupEntity.builder().source(NiftyThreeCandleRules.COMMODITY_SOURCE).symbol("NATURALGAS").exchange("MX")
+                .scripCode(2).spotScripCode(1).optionType("CE").expiry("24/12/2026").strikePrice(300d).stopLoss(298d).target1(303d)
+                .strategyDecision("THREE_CANDLE_V1|MX|1|2026-11-30T19:00|CE|300.1|298.0").build();
+        FnoMoverEntryRiskPolicy.Check check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);
+        assertTrue(check.applies());assertTrue(check.allowed());
+        option.setScripCode(3); // Nearest listed ATM identity changed while waiting for execution.
+        check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);assertFalse(check.allowed());
+        assertThrows(EntryNotReadyException.class,()->ReflectionTestUtils.invokeMethod(service,"attemptEntryPlacement",trade,10d,null,broker,false));
+        option.setScripCode(2);
+        ReflectionTestUtils.setField(service,"entryClock",Clock.fixed(instant.plusSeconds(240),NiftyThreeCandleRules.IST));
+        check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);assertFalse(check.allowed());
+        assertEquals("THREE_CANDLE_SIGNAL_EXPIRED_OR_INVALID",check.reason());
+        verifyNoInteractions(broker);
+    }
+}

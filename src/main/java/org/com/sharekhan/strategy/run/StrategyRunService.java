@@ -86,13 +86,19 @@ public class StrategyRunService {
         if(time.toLocalTime().isBefore(LocalTime.of(9,0)) || !time.toLocalTime().isBefore(LocalTime.of(23,30))) return;
         for(var run:runs.findByStatusIn(List.of("OPEN","CLOSING"))) {
             try {
-                boolean naturalGas=org.com.sharekhan.strategy.mcx.NaturalGasSession.isTemplate(run.getTemplateId());
+                boolean naturalGas=org.com.sharekhan.strategy.mcx.NaturalGasSession.isTemplate(run.getTemplateId())
+                        || org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.commoditySelection(run.getTemplateId(),run.getExchange());
                 if (naturalGas) {
                     if (!org.com.sharekhan.strategy.mcx.NaturalGasSession.marketOpen(time)) continue;
                     if (run.getTradingDay().isBefore(time.toLocalDate()) || !time.toLocalTime().isBefore(org.com.sharekhan.strategy.mcx.NaturalGasSession.SQUARE_OFF))
                         runs.requestClose(run.getId(),"MCX_SESSION_CLOSE",time);
                     else if (!time.toLocalTime().isBefore(org.com.sharekhan.strategy.mcx.NaturalGasSession.ENTRY_CUTOFF)) cancelPendingEntries(run);
-                } else if(time.toLocalTime().isBefore(LocalTime.of(9,15)) || time.toLocalTime().isAfter(LocalTime.of(15,40))) continue;
+                } else {
+                    if(time.toLocalTime().isBefore(LocalTime.of(9,15)) || time.toLocalTime().isAfter(LocalTime.of(15,40))) continue;
+                    if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(run.getTemplateId())&&run.getExchange()!=null
+                            &&(run.getTradingDay().isBefore(time.toLocalDate())||!time.toLocalTime().isBefore(LocalTime.of(15,30))))
+                        runs.requestClose(run.getId(),"THREE_CANDLE_SESSION_CLOSE",time);
+                }
                 if("OPEN".equals(run.getStatus())) {
                     var members=members(run);var values=pnl(members,Instant.now());
                     if(riskReady(run,members) && values.marksFresh() && values.totalGross()!=null && entriesResolved(run)) {
@@ -110,7 +116,7 @@ public class StrategyRunService {
     }
     private boolean riskReady(StrategyRun run,List<TriggeredTradeSetupEntity> members) {
         // This paper strategy owns the combined CE/PE daily net ledger, including modeled costs and bid marks.
-        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(run.getTemplateId()))return false;
+        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(run.getTemplateId())&&run.getExchange()==null)return false;
         // Averaging owns paper-net basket targets, daily loss accounting and its monotone premium floor.
         if(org.com.sharekhan.strategy.mcx.NaturalGasAveragingStrategy.TEMPLATE.equalsIgnoreCase(run.getTemplateId()))return false;
         if(org.com.sharekhan.strategy.batman.BatmanRules.TEMPLATE.equalsIgnoreCase(run.getTemplateId()))

@@ -11,6 +11,19 @@ public final class NiftyThreeCandleRules {
     public static final ZoneId IST=ZoneId.of("Asia/Kolkata");
     public static final String TEMPLATE="NIFTY_THREE_CANDLE_ATM", SOURCE="strategy:"+TEMPLATE;
     public static final int DAILY_LOSS_PER_LOT=3000;
+    public static final String COMMODITY_SOURCE="strategy:THREE_CANDLE_ATM_MCX";
+    public static final String GENERIC_SOURCE="strategy:THREE_CANDLE_ATM";
+    public static String symbol(String input) {
+        return org.com.sharekhan.strategy.instrument.StrategyInstrumentResolver.symbol(input==null||input.isBlank()?"NIFTY":input);
+    }
+    public static boolean generic(org.com.sharekhan.dto.StrategyApplyRequest request) {
+        return request.getExchange()!=null&&!request.getExchange().isBlank() || !"NIFTY".equals(symbol(request.getSymbol()));
+    }
+    public static boolean genericSource(String source) {return GENERIC_SOURCE.equalsIgnoreCase(source)||COMMODITY_SOURCE.equalsIgnoreCase(source);}
+    public static boolean commoditySelection(String template,String exchange) {
+        return TEMPLATE.equalsIgnoreCase(template)&&"MX".equalsIgnoreCase(exchange);
+    }
+    public static boolean naturalGas(String symbol) { return "NATURALGAS".equals(symbol(symbol)); }
     public static int lots(Integer lots) {
         int value=lots==null?1:lots;
         if(value<1 || value>1000)throw new IllegalArgumentException("Choose between 1 and 1000 lots");
@@ -24,7 +37,8 @@ public final class NiftyThreeCandleRules {
             this(side,end,trigger,stop,ema,priorEma,end.minusMinutes(15));
         }
         public boolean pe(){return "PE".equals(side);}
-        public boolean inWindow(LocalDateTime now){return !now.isBefore(end) && now.isBefore(end.plusMinutes(5)) && now.toLocalTime().isBefore(LocalTime.of(15,30));}
+        public boolean inWindow(LocalDateTime now){return inWindow(now,LocalTime.of(15,30));}
+        public boolean inWindow(LocalDateTime now,LocalTime cutoff){return !now.isBefore(end) && now.isBefore(end.plusMinutes(5)) && now.toLocalTime().isBefore(cutoff);}
         public boolean crossed(double price){return Double.isFinite(price) && price>0 && (pe()?price<=trigger:price>=trigger);}
         public double target(double entry){return pe()?entry-(stop-entry):entry+(entry-stop);}
         public String key(){return end+":"+side;}
@@ -34,12 +48,16 @@ public final class NiftyThreeCandleRules {
         return Optional.ofNullable(check(input,now).signal());
     }
     public static SignalCheck check(List<StrategyCandle> input,LocalDateTime now) {
+        return check(input,now,LocalTime.of(9,15),LocalTime.of(15,30),.05);
+    }
+    public static SignalCheck check(List<StrategyCandle> input,LocalDateTime now,LocalTime open,LocalTime cutoff,double tick) {
+        if(!Double.isFinite(tick)||tick<=0)throw new IllegalArgumentException("A positive underlying tick is required");
         var sorted=new TreeMap<LocalDateTime,StrategyCandle>();
         for(var c:input) {
             if(c==null || c.date()==null || c.time()==null)continue;
             var start=LocalDateTime.of(c.date(),c.time());
             if(start.plusMinutes(5).isAfter(now))continue;
-            if(c.time().isBefore(LocalTime.of(9,15)) || !c.time().isBefore(LocalTime.of(15,30)) || c.time().getMinute()%5!=0 || c.time().getSecond()!=0)continue;
+            if(c.time().isBefore(open) || !c.time().isBefore(cutoff) || c.time().getMinute()%5!=0 || c.time().getSecond()!=0 || c.time().getNano()!=0)continue;
             if(!valid(c))return new SignalCheck(null,"Invalid completed candle at "+start);
             var old=sorted.putIfAbsent(start,c);
             if(old!=null && !old.equals(c))return new SignalCheck(null,"Conflicting completed candles at "+start);
@@ -48,7 +66,7 @@ public final class NiftyThreeCandleRules {
         // 200 observations make EMA20 seeding error negligible; never start from today's three bars.
         if(bars.size()<200)return new SignalCheck(null,"Indicator warmup incomplete: "+bars.size()+"/200 completed candles");
         var today=bars.stream().filter(c->c.date().equals(now.toLocalDate())).toList();
-        for(int i=0;i<today.size();i++)if(!today.get(i).time().equals(LocalTime.of(9,15).plusMinutes(5L*i)))return new SignalCheck(null,"Today has a candle gap; expected "+LocalTime.of(9,15).plusMinutes(5L*i));
+        for(int i=0;i<today.size();i++)if(!today.get(i).time().equals(open.plusMinutes(5L*i)))return new SignalCheck(null,"Today has a candle gap; expected "+open.plusMinutes(5L*i));
         int n=bars.size();var a=bars.get(n-3);var b=bars.get(n-2);var c=bars.get(n-1);
         var end=LocalDateTime.of(c.date(),c.time()).plusMinutes(5);
         if(!c.date().equals(now.toLocalDate()) || !a.date().equals(c.date()) || !b.date().equals(c.date())
@@ -71,8 +89,8 @@ public final class NiftyThreeCandleRules {
             first--;
         }
         var runStart=LocalDateTime.of(bars.get(first).date(),bars.get(first).time());
-        var s=new Signal(ce?"CE":"PE",end,Math.round((ce?c.high()+.05:c.low()-.05)*100)/100d,ce?c.low():c.high(),ema,prior,runStart);
-        return s.inWindow(now)?new SignalCheck(s,null):new SignalCheck(null,"The fourth-candle entry window has expired; signal="+s.key());
+        var s=new Signal(ce?"CE":"PE",end,java.math.BigDecimal.valueOf(ce?c.high():c.low()).divide(java.math.BigDecimal.valueOf(tick),0,ce?java.math.RoundingMode.FLOOR:java.math.RoundingMode.CEILING).add(java.math.BigDecimal.valueOf(ce?1:-1)).multiply(java.math.BigDecimal.valueOf(tick)).doubleValue(),ce?c.low():c.high(),ema,prior,runStart);
+        return s.inWindow(now,cutoff)?new SignalCheck(s,null):new SignalCheck(null,"The fourth-candle entry window has expired; signal="+s.key());
     }
     private static boolean valid(StrategyCandle c){
         return Double.isFinite(c.open()) && Double.isFinite(c.close()) && Double.isFinite(c.high()) && Double.isFinite(c.low())

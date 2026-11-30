@@ -61,7 +61,7 @@ public class StrategySubscriptionService {
         try {
             tradeAudit.record(org.com.sharekhan.entity.TradeAuditEventEntity.builder().occurredAt(at)
                 .appUserId(subscription.getAppUserId()).strategyId(subscription.getTemplateId())
-                .source(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.SOURCE).symbol(subscription.getSymbol())
+                .source(subscription.getSource()).symbol(subscription.getSymbol())
                 .eventType("ENTRY_EVALUATION").outcome(status).reason(message)
                 .details("subscription="+subscription.getId()+", broker="+subscription.getBrokerCredentialsId()).build());
         } catch (RuntimeException failure) {
@@ -232,6 +232,7 @@ public class StrategySubscriptionService {
             request.setSubscriptionId(subscription.getId());
             request.setRiskSettings(subscription.getRiskSettings());
             request.setSymbol(subscription.getSymbol());
+            request.setExchange(subscription.getExchange());
             request.setLots(subscription.getLots());
             request.setProfitTargetPerLot(subscription.getProfitTargetPerLot());
             request.setInvestmentPerStock(subscription.getInvestmentPerStock());

@@ -22,6 +22,12 @@ public class NiftyThreeCandleFeedLifecycle {
     private final ScriptMasterRepository scripts;
     private final WebSocketSubscriptionService feeds;
     private final Set<String> held=new HashSet<>();
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private org.com.sharekhan.strategy.instrument.StrategyInstrumentResolver instruments;
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private org.com.sharekhan.strategy.mcx.NaturalGasMarketData commodityData;
     private static final Set<org.com.sharekhan.enums.TriggeredTradeStatus> TERMINAL=Set.of(
             org.com.sharekhan.enums.TriggeredTradeStatus.EXITED_SUCCESS,org.com.sharekhan.enums.TriggeredTradeStatus.COMPLETED,
             org.com.sharekhan.enums.TriggeredTradeStatus.CANCELLED,org.com.sharekhan.enums.TriggeredTradeStatus.REJECTED);
@@ -42,25 +48,45 @@ public class NiftyThreeCandleFeedLifecycle {
         var active=subscriptions.findByStatusInOrderByIdDesc(List.of("ACTIVE","TRIGGERED")).stream()
                 .filter(s->NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(s.getTemplateId())&&s.getId()!=null)
                 .filter(s->List.of("ACTIVE","TRIGGERED").contains(s.getStatus())).toList();
-        var positions=trades.findBySource(NiftyThreeCandleRules.SOURCE).stream()
-                .filter(t->t.getId()!=null&&(t.getStatus()==null||!TERMINAL.contains(t.getStatus()))).toList();
         var desired=new LinkedHashMap<String,String>();
-        if(!active.isEmpty()){
-            var spot=support.resolveSpotScript("NIFTY");
-            if(spot.getScripCode()==null||!"NC".equalsIgnoreCase(spot.getExchange()))throw new IllegalStateException("Exact Nifty spot identity is unavailable");
-            for(var subscription:active)desired.put("NIFTY_3C_SUB:"+subscription.getId(),"NC"+spot.getScripCode());
+        var unavailable=new HashSet<String>();
+        for(var subscription:active) {
+            String owner="NIFTY_3C_SUB:"+subscription.getId();
+            try {
+                org.com.sharekhan.entity.ScriptMasterEntity underlying;
+                if(subscription.getExchange()==null&&(subscription.getSymbol()==null||"NIFTY".equalsIgnoreCase(subscription.getSymbol()))) {
+                    underlying=support.resolveSpotScript("NIFTY");
+                    if(!"NC".equalsIgnoreCase(underlying.getExchange()))throw new IllegalStateException("Exact Nifty spot unavailable");
+                } else {
+                    var instrument=instruments.resolve(subscription.getExchange(),subscription.getSymbol(),java.time.LocalDate.now(NiftyThreeCandleRules.IST));
+                    underlying=instrument.underlying();
+                    if(instrument.commodity())commodityData.watch(underlying.getScripCode());
+                }
+                if(underlying.getScripCode()==null)throw new IllegalStateException("Underlying identity unavailable");
+                desired.put(owner,underlying.getExchange()+underlying.getScripCode());
+            } catch(RuntimeException missing) {
+                unavailable.add(owner);log.warn("Three Candles subscription {} feed awaiting instrument metadata",subscription.getId());
+            }
         }
-        for(var position:positions){
-            if(position.getSpotScripCode()==null)throw new IllegalStateException("Open Nifty position is missing spot identity");
-            var spot=scripts.findByScripCode(position.getSpotScripCode());
-            if(spot==null||!"NC".equalsIgnoreCase(spot.getExchange()))throw new IllegalStateException("Open Nifty position spot identity is unavailable");
-            desired.put("NIFTY_3C_TRADE:"+position.getId(),"NC"+position.getSpotScripCode());
+        for(String source:List.of(NiftyThreeCandleRules.SOURCE,NiftyThreeCandleRules.GENERIC_SOURCE,NiftyThreeCandleRules.COMMODITY_SOURCE))
+        for(var position:trades.findBySource(source)) {
+            if(position.getId()==null || (position.getStatus()!=null && TERMINAL.contains(position.getStatus())))continue;
+            String owner="NIFTY_3C_TRADE:"+position.getId();
+            try {
+                var underlying=position.getSpotScripCode()==null?null:scripts.findByScripCode(position.getSpotScripCode());
+                if(underlying==null || !Set.of("NC","BC","MX").contains(underlying.getExchange()))
+                    throw new IllegalStateException("Open Three Candles underlying identity unavailable");
+                if("MX".equals(underlying.getExchange()))commodityData.watch(underlying.getScripCode());
+                desired.put(owner,underlying.getExchange()+underlying.getScripCode());
+            } catch(RuntimeException missing) {
+                unavailable.add(owner);log.warn("Three Candles trade {} feed awaiting underlying metadata",position.getId());
+            }
         }
         // Acquire first: pausing a subscription must not interrupt its open position's feed.
         for(var entry:desired.entrySet()){
             if(!feeds.retainLtpFeed(entry.getKey(),entry.getValue()))throw new IllegalStateException("Unable to retain Nifty feed demand");
             held.add(entry.getKey());
         }
-        for(String owner:new HashSet<>(held))if(!desired.containsKey(owner)){feeds.releaseLtpFeed(owner);held.remove(owner);}
+        for(String owner:new HashSet<>(held))if(!desired.containsKey(owner)&&!unavailable.contains(owner)){feeds.releaseLtpFeed(owner);held.remove(owner);}
     }
 }

@@ -59,7 +59,7 @@ public class StrategyRunCoordinator {
             if(!Objects.equals(sub.getAppUserId(),request.getUserId()) || !Objects.equals(sub.getBrokerCredentialsId(),request.getBrokerCredentialsId())
                     || !sub.getTemplateId().equalsIgnoreCase(request.getTemplateId())) throw new IllegalArgumentException("Strategy subscription scope mismatch");
         }
-        String identity=Objects.toString(request.getSubscriptionId(),"direct:"+request.getSymbol())+":"+request.getUserId()+":"+request.getBrokerCredentialsId()+":"+request.getTemplateId().toUpperCase(Locale.ROOT)+":"+now.toLocalDate()+":"+instance;
+        String identity=Objects.toString(request.getSubscriptionId(),"direct:"+request.getSymbol())+":"+request.getUserId()+":"+request.getBrokerCredentialsId()+":"+request.getTemplateId().toUpperCase(Locale.ROOT)+":"+now.toLocalDate()+":"+instance+(request.getExchange()==null?"":":"+request.getExchange()+":"+request.getSymbol());
         String id;
         try {id=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8)));}
         catch(Exception error){throw new IllegalStateException(error);}
@@ -73,7 +73,7 @@ public class StrategyRunCoordinator {
             rules=StrategyRiskSettings.validate(rules,request.getLots());
         }
         context.set(existing.orElse(StrategyRun.builder().id(id).appUserId(request.getUserId()).brokerCredentialsId(request.getBrokerCredentialsId())
-                .subscriptionId(request.getSubscriptionId()).templateId(request.getTemplateId()).symbol(request.getSymbol()).tradingDay(now.toLocalDate()).instance(instance)
+                .subscriptionId(request.getSubscriptionId()).templateId(request.getTemplateId()).symbol(request.getSymbol()).exchange(request.getExchange()).tradingDay(now.toLocalDate()).instance(instance)
                 .lots(request.getLots()).riskSettings(rules).status("OPEN").createdAt(now).message("Strategy instance active").build()));
         try {return action.get();} finally {context.remove();}
     }

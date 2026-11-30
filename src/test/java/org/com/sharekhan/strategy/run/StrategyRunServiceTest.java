@@ -152,4 +152,21 @@ class StrategyRunServiceTest {
         service.close("am",1L,false);verify(execution).cancelStrategyRunEntry(1L,"am");verify(runs,never()).markClosed(anyString(),any());
     }
 
+
+    @Test void selectedMcxThreeCandlesStaysMonitoredInTheEveningAndClosesAtItsSessionTime() {
+        am.setTemplateId("NIFTY_THREE_CANDLE_ATM");am.setSymbol("NATURALGAS");am.setExchange("MX");
+        when(runs.findByStatusIn(anyList())).thenReturn(List.of(am));
+        when(runs.findById(am.getId())).thenReturn(Optional.of(am));
+        service.monitor(am.getTradingDay().atTime(19,0));
+        verify(runs,never()).requestClose(eq(am.getId()),eq("MCX_SESSION_CLOSE"),any());
+        service.monitor(am.getTradingDay().atTime(23,20));
+        verify(runs).requestClose(eq(am.getId()),eq("MCX_SESSION_CLOSE"),eq(am.getTradingDay().atTime(23,20)));
+    }
+    @Test void selectedEquityThreeCandlesRequestsCloseAt1530() {
+        am.setTemplateId("NIFTY_THREE_CANDLE_ATM");am.setExchange("BC");
+        when(runs.findByStatusIn(anyList())).thenReturn(List.of(am));when(runs.findById(am.getId())).thenReturn(Optional.of(am));
+        service.monitor(am.getTradingDay().atTime(15,30));
+        verify(runs).requestClose(eq(am.getId()),eq("THREE_CANDLE_SESSION_CLOSE"),eq(am.getTradingDay().atTime(15,30)));
+    }
+
 }

@@ -14,6 +14,7 @@ public class StrategyRun {
     private Long subscriptionId;
     @Column(nullable=false,length=100) private String templateId;
     @Column(nullable=false) private String symbol;
+    private String exchange;
     @Column(nullable=false) private LocalDate tradingDay;
     @Column(nullable=false,length=16) private String instance;
     private Integer lots;

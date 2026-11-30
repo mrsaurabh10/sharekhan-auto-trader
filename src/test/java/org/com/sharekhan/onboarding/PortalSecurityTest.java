@@ -41,6 +41,7 @@ class PortalSecurityTest {
         mvc.perform(get("/account")).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("Create your account")));
         mvc.perform(get("/login")).andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("Sign in to your workspace")));
         mvc.perform(get("/portal/portal.css")).andExpect(status().isOk());
+        mvc.perform(get("/strategy-instruments.js")).andExpect(status().isOk());
         mvc.perform(get("/api/strategies/templates")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/orders/requests")).andExpect(status().isUnauthorized());
     }

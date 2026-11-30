@@ -9,6 +9,7 @@ public class StrategyApplyRequest {
     private org.com.sharekhan.strategy.run.StrategyRiskSettings riskSettings;
     private String templateId;
     private String symbol;
+    private String exchange;
     private Integer lots;
     private java.math.BigDecimal investmentPerStock;
     private java.math.BigDecimal profitTargetPerLot;

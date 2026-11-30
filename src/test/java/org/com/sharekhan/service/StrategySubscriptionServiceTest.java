@@ -274,4 +274,16 @@ class StrategySubscriptionServiceTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.start(request)).isInstanceOf(IllegalArgumentException.class);
     }
 
+
+    @org.junit.jupiter.api.Test void scheduledThreeCandleEvaluationKeepsTheSavedExchangeAndSymbol() {
+        var repo=mock(StrategySubscriptionRepository.class);var evaluator=mock(StrategyTemplateService.class);
+        var service=new StrategySubscriptionService(repo,evaluator,mock(NseMarketCalendar.class),enrollment(repo));
+        var sub=StrategySubscriptionEntity.builder().id(200L).templateId("NIFTY_THREE_CANDLE_ATM").status("ACTIVE")
+                .symbol("NATURALGAS").exchange("MX").appUserId(3L).brokerCredentialsId(4L).lots(1).build();
+        when(evaluator.apply(any())).thenReturn(StrategyApplyResponse.builder().status("waiting").message("Waiting for signal").build());
+        service.evaluate(sub);
+        var captured=org.mockito.ArgumentCaptor.forClass(StrategyApplyRequest.class);verify(evaluator).apply(captured.capture());
+        assertThat(captured.getValue().getExchange()).isEqualTo("MX");assertThat(captured.getValue().getSymbol()).isEqualTo("NATURALGAS");
+    }
+
 }

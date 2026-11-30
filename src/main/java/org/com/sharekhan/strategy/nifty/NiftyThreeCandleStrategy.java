@@ -26,6 +26,9 @@ public class NiftyThreeCandleStrategy implements StrategyEvaluator {
     private final Clock clock;
     @org.springframework.beans.factory.annotation.Autowired
     private SpotQuoteService spotQuotes;
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private org.com.sharekhan.strategy.instrument.ThreeCandleInstrumentStrategy instruments;
     private QuoteCacheService.QuoteSnapshot spotQuote(int code) {
         return spotQuotes==null?quotes.getSnapshot(code).orElse(null):spotQuotes.spot(code,"NC");
     }
@@ -45,25 +48,29 @@ public class NiftyThreeCandleStrategy implements StrategyEvaluator {
         this.brokers=brokers;this.scripts=scripts;this.support=support;this.data=data;this.quotes=quotes;
         this.feeds=feeds;this.paper=paper;this.calendar=calendar;this.clock=clock;
     }
-    private static final StrategyMetadata META=new StrategyMetadata(NiftyThreeCandleRules.TEMPLATE,"Nifty Three Candles",
-            "Nifty 5-minute three green/rising EMA20 → ATM CE, or three red/falling EMA20 → ATM PE. Fourth-candle breakout, C3 spot stop, 1R target. Original spot risk >50 points enables confirmed 5-minute profit-side swing trailing with a 2-point buffer; initial C3 stop and 1R target stay fixed. One filled trade per colour run; completed opposite-colour/doji resets eligibility. Configurable lots, one shared position, ₹3,000 daily paper loss control per lot; exits at 15:30. Paper ask/bid fills require displayed depth. PE is a mirrored trial, not backtested here.","AUTO");
+    private static final StrategyMetadata META=new StrategyMetadata(NiftyThreeCandleRules.TEMPLATE,"Three Candles",
+            "Select exchange and any listed option underlying. Three completed 5-minute candles with matching EMA20 direction; fourth-candle breakout one underlying tick beyond C3, C3 underlying stop and 1R target. One filled trade per colour run. Configurable lots; ₹3,000 daily loss control per lot. NSE/BSE use spot candles and close at 15:30; MCX uses the matching futures candles, entries before 23:00 and square-off from 23:20 IST. Generic entries use the selected supported broker or Simulator. Nifty swing trailing remains limited to legacy subscriptions. MCX P&L excludes unmodeled fees.","AUTO");
     @Override public StrategyMetadata metadata(){return META;}
     public static void validate(StrategyApplyRequest r){
         r.setTemplateId(NiftyThreeCandleRules.TEMPLATE);
-        if(r.getSymbol()!=null && !r.getSymbol().isBlank() && !Set.of("NIFTY","NIFTY50").contains(r.getSymbol().trim().toUpperCase(Locale.ROOT)))
-            throw new IllegalArgumentException("This trial supports NIFTY only");
-        r.setSymbol("NIFTY");r.setIntraday(true);
+        if(r.getExchange()!=null&&r.getExchange().isBlank())r.setExchange(null);
+        r.setSymbol(NiftyThreeCandleRules.symbol(r.getSymbol()));r.setIntraday(true);
         r.setLots(NiftyThreeCandleRules.lots(r.getLots()));
+        if(NiftyThreeCandleRules.generic(r)) {
+            if(r.getExchange()==null&&!NiftyThreeCandleRules.naturalGas(r.getSymbol()))throw new IllegalArgumentException("Select an exchange for this symbol");
+            r.setExchange(org.com.sharekhan.strategy.instrument.StrategyInstrumentResolver.exchange(r.getExchange()==null?"MX":r.getExchange()));
+        }
         var risk=StrategyRiskSettings.validate(r.getRiskSettings(),r.getLots());
         if(risk!=null && (risk.getProfitTarget()!=null || risk.getTrailActivation()!=null || risk.getSlStepProfit()!=null))
-            throw new IllegalArgumentException("Nifty three-candle uses ₹3,000 daily loss per lot and no run profit/trailing rules");
+            throw new IllegalArgumentException("Three Candles uses ₹3,000 daily loss per lot and no run profit/trailing rules");
         // Normalize older subscriptions with the previous TOTAL ₹5,000 setting as well.
         risk=new StrategyRiskSettings();risk.setAmountMode(StrategyRiskSettings.AmountMode.PER_LOT);
         risk.setMaxLoss(BigDecimal.valueOf(NiftyThreeCandleRules.DAILY_LOSS_PER_LOT).setScale(2));
-        r.setRiskSettings(risk);r.setSource(NiftyThreeCandleRules.SOURCE);
+        r.setRiskSettings(risk);r.setSource(!NiftyThreeCandleRules.generic(r)?NiftyThreeCandleRules.SOURCE:"MX".equals(r.getExchange())?NiftyThreeCandleRules.COMMODITY_SOURCE:NiftyThreeCandleRules.GENERIC_SOURCE);
     }
     public void validateConfiguration(StrategyApplyRequest r){
         validate(r);
+        if(NiftyThreeCandleRules.generic(r)) {instruments.validateConfiguration(r);return;}
         brokers.findById(r.getBrokerCredentialsId()==null?-1:r.getBrokerCredentialsId())
                 .filter(b->r.getUserId()!=null && Objects.equals(b.getAppUserId(),r.getUserId()) && Boolean.TRUE.equals(b.getActive())
                         && "SIMULATOR".equalsIgnoreCase(b.getBrokerName()))
@@ -72,6 +79,7 @@ public class NiftyThreeCandleStrategy implements StrategyEvaluator {
     @Override public StrategyApplyResponse apply(StrategyApplyRequest r){return apply(r,LocalDateTime.now(clock));}
     public StrategyApplyResponse apply(StrategyApplyRequest r,LocalDateTime now){
         validateConfiguration(r);
+        if(NiftyThreeCandleRules.generic(r))return instruments.apply(r,now);
         if(!calendar.isTradingDay(now.toLocalDate()) || now.toLocalTime().isBefore(LocalTime.of(9,30)) || !now.toLocalTime().isBefore(LocalTime.of(15,30)))
             return waitFor("Waiting for the regular Nifty session");
         var spot=support.resolveSpotScript("NIFTY");

@@ -2422,6 +2422,9 @@
     if(statusFilter)statusFilter.addEventListener('change',()=>loadStrategySubscriptions(window.selectedUserId));
     const templateSelect = document.getElementById('strategyTemplate');
     const symbolInput = document.getElementById('strategySymbol');
+    const instrumentPicker=window.StrategyInstrumentPicker.mount(document.getElementById('strategyInstrumentPicker'),symbolInput,async url=>{
+      const response=await fetch(url);if(!response.ok)throw new Error('Unable to load symbols');return response.json();
+    });
     const quantitiesInput = document.getElementById('strategySymbolQuantities');
     const quantitiesRow = document.getElementById('strategySymbolQuantitiesRow');
     const isSpotBigTradePlus = function () {
@@ -2451,7 +2454,7 @@
       const automatic = automaticUniverseTemplate();
       const btp = isSpotBigTradePlus();
       symbolInput.disabled = automatic;
-      symbolInput.readOnly = naturalGas || niftyThree;
+      symbolInput.readOnly = naturalGas;
       symbolInput.style.display = btp ? 'none' : '';
       if (quantitiesRow) quantitiesRow.style.display = btp ? '' : 'none';
       const lotsInput = document.getElementById('strategyLots');
@@ -2475,6 +2478,7 @@
       if (lotsInput && (btp || isStockMover())) lotsInput.closest('.form-row').style.display = 'none';
       else if (lotsInput) lotsInput.closest('.form-row').style.display = '';
       symbolInput.value = naturalGas ? 'NATURALGAS' : automatic ? '' : String((templateSelect && templateSelect.value) || '') === 'EXPIRY_LONG_STRADDLE' && !symbolInput.value.trim() ? 'NIFTY' : symbolInput.value;
+      instrumentPicker.configure({enabled:niftyThree,exchange:'NC',symbol:niftyThree?'NIFTY':''});
       symbolInput.placeholder = automatic
         ? 'Selected automatically from the F&O stock universe'
         : 'e.g. NIFTY, RELIANCE; use commas/new lines for manual F&O lists';
@@ -2537,7 +2541,7 @@
         const responses = [];
         for (const configuration of configurations) {
           responses.push(await fetchJson('/api/strategies/start', { method: 'POST', body: JSON.stringify({
-            templateId, symbol: configuration.symbol, lots: stockMover ? null : configuration.lots,
+            templateId, symbol: configuration.symbol, ...(templateId==='NIFTY_THREE_CANDLE_ATM'?instrumentPicker.selection():{}), lots: stockMover ? null : configuration.lots,
             investmentPerStock: stockMover ? investmentPerStock : null, profitTargetPerLot, riskSettings, intraday,
             userId: selectedStrategyUserId, brokerCredentialsId, source: 'strategy:' + templateId
           }) }));
@@ -2577,7 +2581,7 @@
         const tr = document.createElement('tr');
         tr.innerHTML = '<td>' + escapeHtml(row.id) + '</td>' +
           '<td>' + escapeHtml(row.templateId || '-') + '<br><small>Broker #' + escapeHtml(row.brokerCredentialsId || '-') + '</small></td>' +
-          '<td>' + escapeHtml(row.symbol || '-') + '</td>' +
+          '<td>' + escapeHtml((row.exchange ? row.exchange+' · ' : '')+(row.symbol || '-')) + '</td>' +
           '<td>' + escapeHtml(row.investmentPerStock != null ? '₹' + row.investmentPerStock + ' / stock' : (row.lots != null ? row.lots : '-') + (row.profitTargetPerLot ? ' lots · profit target ₹' + row.profitTargetPerLot + ' / lot / session (₹' + (row.profitTargetPerLot * row.lots).toFixed(2) + ' total)' : '')) + '</td>' +
           '<td>' + escapeHtml(row.status || '-') + '</td>' +
           '<td>' + escapeHtml(row.lastEvaluatedAt || '-') + '</td>' +

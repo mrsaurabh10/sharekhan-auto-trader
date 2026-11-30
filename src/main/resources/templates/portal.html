@@ -6,7 +6,8 @@
 <title>AutoTrader · Your trading workspace</title>
 <link rel="stylesheet" href="/portal/portal.css?v=20261029-analysis">
 <link rel="stylesheet" href="/strategy-runs.css?v=20261019-compact-trades">
-<script src="/strategy-runs.js?v=20261124-nifty-lots" defer></script>
+<script src="/strategy-instruments.js?v=20261130" defer></script>
+<script src="/strategy-runs.js?v=20261130-instrument-picker" defer></script>
 <link rel="stylesheet" href="/portal/option-picker.css?v=20261020-options">
 <script src="/portal/option-picker.js?v=20261020-options-selection-fix" defer></script>
 </head>
@@ -406,6 +407,11 @@
 <label>Broker account<select name="brokerCredentialsId" id="strategyBroker" required>
 </select>
 </label>
+<div id="subscriptionInstrumentPicker" class="full" hidden>
+<label>Exchange<select name="exchange" data-instrument-exchange disabled><option value="NC">NSE</option><option value="BC">BSE</option><option value="MX">MCX</option></select></label>
+<label>Symbol<select data-instrument-symbol disabled><option value="">Select a symbol</option></select></label>
+<small data-instrument-status role="status"></small>
+</div>
 <label>Instrument or symbol list<input name="symbol" placeholder="e.g. NIFTY" required>
 <small>Automatic-universe strategies select their own instruments; leave FNO_UNIVERSE for these.</small>
 </label>
@@ -457,7 +463,7 @@
 </dialog>
 <script src="/portal/trade-actions.js?v=20261021-exit-safety" defer></script>
 <script src="/portal/telegram-settings.js?v=20261021-personal-telegram" defer></script>
-<script src="/portal/portal.js?v=20261124-nifty-lots" defer>
+<script src="/portal/portal.js?v=20261130-instrument-picker" defer>
 </script>
 </body>
 </html>

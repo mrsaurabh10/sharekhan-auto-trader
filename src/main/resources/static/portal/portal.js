@@ -52,7 +52,7 @@
   function readyBrokers() { return state.brokers.filter(b => ['Sharekhan','Dhan','MStock'].includes(b.brokerName) && b.connected && b.active && b.tradingEnabled); }
   function readyStrategyBrokers() {
     return $('#subscriptionForm').elements.templateId.value==='NIFTY_THREE_CANDLE_ATM'
-      ? state.brokers.filter(b=>String(b.brokerName).toUpperCase()==='SIMULATOR' && b.active)
+      ? state.brokers.filter(b=>['SIMULATOR','SHAREKHAN','MSTOCK','DHAN'].includes(String(b.brokerName).toUpperCase()) && b.active)
       : readyBrokers();
   }
   function brokerLabel(b) { return b.brokerName + ' · ' + (b.clientCode || 'Account ' + b.id); }
@@ -158,6 +158,8 @@
   function renderStrategies() {
     $('#strategyCatalog').replaceChildren();
     if (!state.templates.length) $('#strategyCatalog').append(node('div','No strategies are currently available.','empty'));
+    const picker=window.StrategyInstrumentPicker.mount($('#subscriptionInstrumentPicker'),$('#subscriptionForm').elements.symbol,api);
+    state.strategyInstrumentPicker=picker;
     state.templates.forEach(template => {
       const card = node('article',null,'card'); card.append(node('div','STRATEGY','eyebrow'),node('h2',template.name),node('p',template.description));
       const el = button('Configure subscription →',async () => {
@@ -176,7 +178,8 @@
         $('#subscriptionRunRisk').querySelector('[data-risk-field=amountMode]').value=straddle ? 'PER_LOT' : 'TOTAL';
         const automatic = /FNO_0925|STOCK_0925|MARKETAUX/.test(template.id);
         f.elements.symbol.value = niftyThree ? 'NIFTY' : naturalGas ? 'NATURALGAS' : automatic ? 'FNO_UNIVERSE' : template.id === 'EXPIRY_LONG_STRADDLE' ? 'NIFTY' : '';
-        f.elements.symbol.readOnly = automatic || naturalGas || niftyThree;
+        f.elements.symbol.readOnly = automatic || naturalGas;
+        if(niftyThree)f.elements.symbol.placeholder='Select exchange and symbol';
         if (template.id === 'MCX_NATURALGAS_SCALPING') {
           f.elements.lots.value='1';
           $('#subscriptionRunRisk').querySelector('[data-risk-field=maxLoss]').value='2500';
@@ -202,11 +205,12 @@
         $('#subscriptionInvestmentRow').hidden = !stockMover;
         f.elements.investmentPerStock.disabled = !stockMover;
         f.elements.investmentPerStock.required = stockMover;
+        await state.strategyInstrumentPicker.configure({enabled:niftyThree,exchange:'NC',symbol:niftyThree?'NIFTY':''});
         $('#strategyDialogTitle').textContent=template.name; $('#strategyDialogDescription').textContent=template.description;
         $('#strategyDialog').showModal();
       }); card.append(el); $('#strategyCatalog').append(card);
     });
-    table($('#subscriptions'),[['Strategy','templateId'],['Broker',r=>{const b=state.brokers.find(b=>b.id===r.brokerCredentialsId);return b ? brokerLabel(b) : 'Account '+r.brokerCredentialsId;}],['Instruments','symbol'],['Size / investment',r=>r.investmentPerStock != null ? '₹'+r.investmentPerStock+' / stock' : r.lots+(r.profitTargetPerLot ? ' lots · profit target ₹'+r.profitTargetPerLot+' / lot / session (₹'+(r.profitTargetPerLot*r.lots).toFixed(2)+' total)' : '')],['Status',r=>badge(r.status,['ACTIVE','TRIGGERED'].includes(r.status))],['Latest update','lastMessage']],state.subscriptions,(row,td)=>{
+    table($('#subscriptions'),[['Strategy','templateId'],['Broker',r=>{const b=state.brokers.find(b=>b.id===r.brokerCredentialsId);return b ? brokerLabel(b) : 'Account '+r.brokerCredentialsId;}],['Instruments',r=>(r.exchange ? r.exchange+' · ' : '')+r.symbol],['Size / investment',r=>r.investmentPerStock != null ? '₹'+r.investmentPerStock+' / stock' : r.lots+(r.profitTargetPerLot ? ' lots · profit target ₹'+r.profitTargetPerLot+' / lot / session (₹'+(r.profitTargetPerLot*r.lots).toFixed(2)+' total)' : '')],['Status',r=>badge(r.status,['ACTIVE','TRIGGERED'].includes(r.status))],['Latest update','lastMessage']],state.subscriptions,(row,td)=>{
       if (['ACTIVE','TRIGGERED','PAUSED'].includes(row.status)) {
         const paused = row.status === 'PAUSED';
         if(row.templateId==='NIFTY_THREE_CANDLE_ATM' && !paused)td.append(button('Change lots',async()=>{
@@ -245,9 +249,8 @@
       body.intraday=true;body.lots=3;body.riskSettings=null;
     }
     if (body.templateId === 'NIFTY_THREE_CANDLE_ATM') {
-      const broker=state.brokers.find(b=>b.id===body.brokerCredentialsId);
-      if (String(broker?.brokerName || '').toUpperCase() !== 'SIMULATOR') throw new Error('Choose a Simulator account for Nifty Three Candles.');
-      body.symbol='NIFTY';body.intraday=true;
+      Object.assign(body,state.strategyInstrumentPicker.selection());
+      body.intraday=true;
       if (!Number.isInteger(body.lots) || body.lots<1 || body.lots>1000) throw new Error('Choose between 1 and 1000 lots.');
       body.riskSettings={amountMode:'PER_LOT',maxLoss:3000};
     }

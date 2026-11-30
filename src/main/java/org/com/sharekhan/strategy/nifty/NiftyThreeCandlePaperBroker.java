@@ -50,7 +50,10 @@ public class NiftyThreeCandlePaperBroker {
                 TriggeredTradeStatus.REJECTED,TriggeredTradeStatus.CANCELLED).contains(status);
     }
     private List<TriggeredTradeSetupEntity> owned(Long user,Long broker){
-        return trades.findBySource(NiftyThreeCandleRules.SOURCE).stream()
+        var ledger=new ArrayList<>(trades.findBySource(NiftyThreeCandleRules.SOURCE));
+        ledger.addAll(trades.findBySource(NiftyThreeCandleRules.GENERIC_SOURCE).stream()
+                .filter(t->"NIFTY".equalsIgnoreCase(t.getSymbol())&&"NF".equalsIgnoreCase(t.getExchange())).toList());
+        return ledger.stream()
                 .filter(t->Objects.equals(t.getAppUserId(),user) && Objects.equals(t.getBrokerCredentialsId(),broker)).toList();
     }
     private boolean isToday(TriggeredTradeSetupEntity t,LocalDate day){

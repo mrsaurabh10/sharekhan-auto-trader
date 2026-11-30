@@ -112,4 +112,12 @@ class StrategyRunCoordinatorTest {
         first.setStatus("CLOSED");c.evaluate(r,()->{c.ensureCurrentRun();return null;});
         assertThat(saved).hasSize(2);assertThat(saved.values()).extracting(StrategyRun::getInstance).containsExactlyInAnyOrder("BASKET1","BASKET2");
     }
+
+    @Test void genericRunsKeepExchangeAndDoNotMergeEqualSymbolsAcrossMarkets() {
+        var c=coordinator("11:00:00");var r=request();r.setSubscriptionId(null);r.setTemplateId("NIFTY_THREE_CANDLE_ATM");r.setSymbol("SHARED");
+        r.setExchange("NC");c.evaluate(r,()->{c.ensureCurrentRun();return null;});
+        r.setExchange("BC");c.evaluate(r,()->{c.ensureCurrentRun();return null;});
+        assertThat(saved).hasSize(2);assertThat(saved.values()).extracting(StrategyRun::getExchange).containsExactlyInAnyOrder("NC","BC");
+    }
+
 }

@@ -42,6 +42,7 @@ public class StrategyEnrollmentService {
                 List.of("ACTIVE", "TRIGGERED", "PAUSED"), templateId, symbol, request.getUserId());
         var existing = matches.stream()
                 .filter(s -> Objects.equals(s.getBrokerCredentialsId(), request.getBrokerCredentialsId()))
+                .filter(s -> Objects.equals(s.getExchange(),request.getExchange()))
                 .filter(s -> (s.getSource() == null || s.getSource().isBlank() ? "strategy:" + templateId : s.getSource().trim()).equalsIgnoreCase(source))
                 .findFirst();
         if (existing.isPresent()) {
@@ -66,7 +67,7 @@ public class StrategyEnrollmentService {
             return saveAndNotify(subscription);
         }
         return saveAndNotify(StrategySubscriptionEntity.builder()
-                .templateId(templateId).symbol(symbol).lots(stockMover ? null : request.getLots())
+                .templateId(templateId).symbol(symbol).exchange(request.getExchange()).lots(stockMover ? null : request.getLots())
                 .investmentPerStock(stockMover ? request.getInvestmentPerStock() : null)
                 .profitTargetPerLot(profitTarget).riskSettings(risk)
                 .intraday(request.getIntraday() == null || request.getIntraday())

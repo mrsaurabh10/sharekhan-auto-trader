@@ -23,6 +23,7 @@ public class StrategySubscriptionEntity {
 
     @Column(nullable = false)
     private String symbol;
+    private String exchange;
 
     private Integer lots;
     @Column(precision = 19, scale = 2)

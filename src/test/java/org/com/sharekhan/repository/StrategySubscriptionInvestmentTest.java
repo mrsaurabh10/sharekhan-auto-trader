@@ -84,4 +84,15 @@ class StrategySubscriptionInvestmentTest {
         assertThat(trades.countNaturalGasDailyEntries(source,10L,20L,start,start.plusDays(1))).isEqualTo(1);
         assertThat(trades.countNaturalGasDailyEntries(source,10L,21L,start,start.plusDays(1))).isZero();
     }
+
+    @Test void selectedExchangeSurvivesPersistenceAndEvaluationUpdates() {
+        var row=repository.saveAndFlush(StrategySubscriptionEntity.builder().templateId("NIFTY_THREE_CANDLE_ATM")
+                .symbol("NATURALGAS").exchange("MX").status("ACTIVE").appUserId(1L).lots(1).build());
+        var id=row.getId();entityManager.clear();
+        row=repository.findById(id).orElseThrow();assertThat(row.getExchange()).isEqualTo("MX");
+        row.setLastEvaluatedAt(java.time.LocalDateTime.now());row.setLastMessage("Waiting for fourth candle");
+        repository.recordEvaluationIfActive(row);entityManager.clear();
+        assertThat(repository.findById(id).orElseThrow().getExchange()).isEqualTo("MX");
+    }
+
 }

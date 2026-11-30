@@ -40,4 +40,21 @@ class StrategyEnrollmentFeedEventTest {
         var order=inOrder(subscriptions,events);order.verify(subscriptions).findByStatusInAndTemplateIdIgnoreCaseAndSymbolIgnoreCaseAndAppUserId(anyList(),anyString(),anyString(),anyLong());
         order.verify(subscriptions).save(any());order.verify(events).publishEvent(new StrategyFeedChanged(NiftyThreeCandleRules.TEMPLATE));
     }
+
+    @Test void exchangeIsSavedAndSameSymbolOnAnotherExchangeDoesNotReuseTheSubscription() {
+        var subscriptions=mock(StrategySubscriptionRepository.class);var users=mock(AppUserRepository.class);
+        var enrollment=new StrategyEnrollmentService(subscriptions,users);
+        when(users.lockForEnrollment(3L)).thenReturn(Optional.of(new AppUser()));
+        var existing=StrategySubscriptionEntity.builder().id(10L).templateId(NiftyThreeCandleRules.TEMPLATE).symbol("SHARED")
+                .exchange("NC").appUserId(3L).brokerCredentialsId(4L).source(NiftyThreeCandleRules.GENERIC_SOURCE).status("ACTIVE").build();
+        when(subscriptions.findByStatusInAndTemplateIdIgnoreCaseAndSymbolIgnoreCaseAndAppUserId(anyList(),anyString(),anyString(),anyLong())).thenReturn(List.of(existing));
+        when(subscriptions.save(any())).thenAnswer(c->c.getArgument(0));
+        var request=new StrategyApplyRequest();request.setUserId(3L);request.setBrokerCredentialsId(4L);request.setSymbol("SHARED");request.setExchange("BC");
+        org.com.sharekhan.strategy.nifty.NiftyThreeCandleStrategy.validate(request);
+        var saved=enrollment.enroll(request,NiftyThreeCandleRules.TEMPLATE,"SHARED",NiftyThreeCandleRules.GENERIC_SOURCE);
+        org.junit.jupiter.api.Assertions.assertNotSame(existing,saved);
+        org.junit.jupiter.api.Assertions.assertEquals("BC",saved.getExchange());
+        org.junit.jupiter.api.Assertions.assertEquals("NC",existing.getExchange());
+    }
+
 }
