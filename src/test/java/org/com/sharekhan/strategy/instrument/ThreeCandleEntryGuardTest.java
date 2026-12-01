@@ -49,4 +49,21 @@ class ThreeCandleEntryGuardTest {
         assertFalse(ThreeCandleEntryGuard.book(q,20,"MX",instant,2500));
         assertFalse(ThreeCandleEntryGuard.book(q,21,"MX",instant,1250));
     }
+    @Test void commodityDepthUsesContractsWhileEquityDepthAndPositionAccountingUseUnits() {
+        assertEquals(1,ThreeCandleEntryGuard.requiredBookQuantity("MX",1250,1));
+        assertEquals(2,ThreeCandleEntryGuard.requiredBookQuantity("MX",100,2));
+        assertEquals(40,ThreeCandleEntryGuard.requiredBookQuantity("BF",20,2));
+        assertEquals(130,ThreeCandleEntryGuard.requiredBookQuantity("NF",65,2));
+        var q=QuoteCacheService.QuoteSnapshot.builder().scripCode(586597).bestBid(21.55).bestAsk(21.65).askQuantity(69d)
+                .coherentBook(true).bookSource("SHAREKHAN_WS").bookExchange("MX").bookProviderIdentity("scrip:586597").lastBookAt(instant).build();
+        assertTrue(ThreeCandleEntryGuard.book(q,586597,"MX",instant,ThreeCandleEntryGuard.requiredBookQuantity("MX",1250,1)));
+        assertFalse(ThreeCandleEntryGuard.book(q,586597,"MX",instant,1250));
+        assertEquals("OPTION_ASK_QUANTITY_INSUFFICIENT",ThreeCandleEntryGuard.bookReason(q,586597,"MX",instant,70));
+        assertEquals("OPTION_BOOK_STALE",ThreeCandleEntryGuard.bookReason(q,586597,"MX",instant.plusSeconds(6),1));
+        assertEquals("OPTION_BOOK_TIMESTAMP_FUTURE",ThreeCandleEntryGuard.bookReason(q,586597,"MX",instant.minusSeconds(1),1));
+        assertEquals("OPTION_BOOK_EXCHANGE_MISMATCH",ThreeCandleEntryGuard.bookReason(q,586597,"NF",instant,1));
+        assertEquals("OPTION_BOOK_SCRIP_MISMATCH",ThreeCandleEntryGuard.bookReason(q,1,"MX",instant,1));
+        assertThrows(IllegalArgumentException.class,()->ThreeCandleEntryGuard.requiredBookQuantity("MX",0,1));
+    }
+
 }

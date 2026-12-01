@@ -320,3 +320,39 @@ Administrator-only GET `/api/strategies/underlying-quote?scripCode=999901&exchan
 (or MX/578249 for the currently listed Natural Gas future) probes the same trusted
 underlying path. It can retrieve market data but never evaluates a strategy or
 submits an order. Resolve codes from the instrument master as contracts expire.
+
+
+### Exact option preparation and displayed quantity
+
+Three Candles retains a named full-book route for the selected ATM option until
+the fourth-candle window ends. This preparation is stream-only: it does not call
+MStock instrument searches or REST quote fallbacks. Route changes transfer the
+owner to the new ATM; expiry releases only this owner's demand, preserving other
+strategies and open trades. Named demand survives reconnects.
+
+For Sharekhan MX books, displayed quantity is contracts; one Natural Gas contract
+is one requested lot, while its master lotSize=1250 is the position/P&L multiplier.
+NF/BF displayed quantity remains units, so two SENSEX lots of20 require40 units.
+Only the book-size comparison is converted. Request lots, executed position units,
+P&L, stops, targets and daily loss limits retain their existing meanings. All
+quantity, freshness, source, exchange, identity and coherent bid/ask checks remain
+mandatory. Full book and lot/unit consistency are rechecked by normal execution
+admission/repricing, alongside the current underlying and ATM identity.
+
+The underlying is reread after option preparation and must still cross the
+trigger inside the fourth candle; an ATM change warms the replacement and waits.
+Failed book checks report the exact reason, option code, required quantity/unit,
+displayed ask size, book timestamp and check timestamp in the strategy audit.
+Administrator-only cache inspection
+`GET /api/strategies/option-book?scripCode=586597&lots=1` resolves metadata from
+the master and reports the same book check, separately exposing positionUnits,
+requiredBookQuantity and bookQuantityUnit. Default inspection is cache-only.
+Administrator `&watch=true` retains this exact full-book route for30seconds
+through the same bounded feed service, for a market-data-only smoke check.
+It never evaluates a strategy or submits an order.
+
+The Dec1 16:00 historical rejection used a combined guard and retained no exact
+book snapshot; its individual failing field cannot be proved retrospectively.
+Live diagnosis subsequently observed MX586597 askQuantity69 against the old
+required1250 for one lot, demonstrating the sizing defect. No hypothetical fill
+or missed profit is claimed.

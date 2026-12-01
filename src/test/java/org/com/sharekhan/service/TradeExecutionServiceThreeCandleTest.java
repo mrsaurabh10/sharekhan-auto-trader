@@ -21,7 +21,7 @@ class TradeExecutionServiceThreeCandleTest {
         ReflectionTestUtils.setField(service,"entryClock",Clock.fixed(instant,NiftyThreeCandleRules.IST));
         ReflectionTestUtils.setField(service,"quoteCacheService",quotes);ReflectionTestUtils.setField(service,"threeCandleInstruments",resolver);ReflectionTestUtils.setField(service,"threeCandleQuotes",underlyingQuotes);
         var future=ScriptMasterEntity.builder().scripCode(1).build();
-        var option=ScriptMasterEntity.builder().scripCode(2).optionType("CE").expiry("24/12/2026").strikePrice(300d).lotSize(1250).tickSize(.1).build();
+        var option=ScriptMasterEntity.builder().scripCode(2).exchange("MX").optionType("CE").expiry("24/12/2026").strikePrice(300d).lotSize(1250).tickSize(.1).build();
         var selected=new StrategyInstrumentResolver.Instrument("MX","NATURALGAS",future,List.of(option),LocalDate.of(2026,12,24),LocalTime.of(9,0),LocalTime.of(23,0),LocalTime.of(23,20));
         when(resolver.resolve("MX","NATURALGAS",now.toLocalDate())).thenReturn(selected);
         when(quotes.getSnapshot(1)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(1).lastTradedPrice(300.2)
@@ -29,11 +29,17 @@ class TradeExecutionServiceThreeCandleTest {
         when(underlyingQuotes.current(1,"MX")).thenAnswer(c->quotes.getSnapshot(1).orElse(null));
         when(underlyingQuotes.cached(1,"MX")).thenAnswer(c->quotes.getSnapshot(1).orElse(null));
         when(underlyingQuotes.fresh(any(),anyInt(),anyString(),any())).thenAnswer(c->ThreeCandleEntryGuard.fresh(c.getArgument(0),c.getArgument(1),c.getArgument(2),c.getArgument(3)));
+        when(quotes.getSharekhanSnapshot(2)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(2).bestBid(9.9).bestAsk(10d).askQuantity(69d)
+                .coherentBook(true).bookSource("SHAREKHAN_WS").bookExchange("MX").bookProviderIdentity("scrip:2").lastBookAt(instant).build()));
         var trade=TriggeredTradeSetupEntity.builder().source(NiftyThreeCandleRules.COMMODITY_SOURCE).symbol("NATURALGAS").exchange("MX")
-                .scripCode(2).spotScripCode(1).optionType("CE").expiry("24/12/2026").strikePrice(300d).stopLoss(298d).target1(303d)
+                .scripCode(2).lots(1).quantity(1250L).spotScripCode(1).optionType("CE").expiry("24/12/2026").strikePrice(300d).stopLoss(298d).target1(303d)
                 .strategyDecision("THREE_CANDLE_V1|MX|1|2026-11-30T19:00|CE|300.1|298.0").build();
         FnoMoverEntryRiskPolicy.Check check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);
         assertTrue(check.applies());assertTrue(check.allowed());
+        var goodBook=quotes.getSharekhanSnapshot(2);when(quotes.getSharekhanSnapshot(2)).thenReturn(Optional.empty());
+        check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);assertFalse(check.allowed());
+        when(quotes.getSharekhanSnapshot(2)).thenReturn(goodBook);
+        trade.setQuantity(1L);check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);assertFalse(check.allowed());trade.setQuantity(1250L);
         option.setScripCode(3); // Nearest listed ATM identity changed while waiting for execution.
         check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);assertFalse(check.allowed());
         assertThrows(EntryNotReadyException.class,()->ReflectionTestUtils.invokeMethod(service,"attemptEntryPlacement",trade,10d,null,broker,false));

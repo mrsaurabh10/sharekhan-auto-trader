@@ -3028,7 +3028,12 @@ public class TradeExecutionService {
         try {
             var instrument=threeCandleInstruments.resolve(exchange,trade.getSymbol(),now.toLocalDate());
             var option=instrument.atm(trade.getOptionType(),quote.getLastTradedPrice());
-            return Objects.equals(instrument.underlying().getScripCode(),trade.getSpotScripCode())
+            if(trade.getLots()==null||trade.getQuantity()==null||option.getLotSize()==null
+                    ||trade.getQuantity()!=Math.multiplyExact((long)option.getLotSize(),trade.getLots()))return false;
+            long required=org.com.sharekhan.strategy.instrument.ThreeCandleEntryGuard.requiredBookQuantity(option.getExchange(),option.getLotSize(),trade.getLots());
+            var book=quoteCacheService.getSharekhanSnapshot(option.getScripCode()).orElse(null);
+            return org.com.sharekhan.strategy.instrument.ThreeCandleEntryGuard.book(book,option.getScripCode(),option.getExchange(),entryClock.instant(),required)
+                    &&Objects.equals(instrument.underlying().getScripCode(),trade.getSpotScripCode())
                     &&Objects.equals(option.getScripCode(),trade.getScripCode())&&Objects.equals(option.getExpiry(),trade.getExpiry())
                     &&Objects.equals(option.getStrikePrice(),trade.getStrikePrice())
                     &&org.com.sharekhan.strategy.instrument.ThreeCandleEntryGuard.valid(trade,quote,LocalDateTime.now(entryClock),threeCandleQuotes::fresh);

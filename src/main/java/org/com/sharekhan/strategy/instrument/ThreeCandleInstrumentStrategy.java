@@ -27,6 +27,7 @@ public class ThreeCandleInstrumentStrategy {
     private final NiftyThreeCandleMarketData equityData;
     private final QuoteCacheService quotes;
     private final ThreeCandleQuotes underlyingQuotes;
+    private final ThreeCandleOptionFeeds optionFeeds;
     private final TradeExecutionService execution;
     private final StrategySupport support;
     private final NseMarketCalendar calendar;
@@ -94,14 +95,37 @@ public class ThreeCandleInstrumentStrategy {
         trigger.setUseSpotForEntry(true);trigger.setUseSpotForSl(true);trigger.setUseSpotForTarget(true);trigger.setSpotScripCode(underlying.getScripCode());
         trigger.setEntryPrice(entry);trigger.setStopLoss(signal.stop());trigger.setTarget1(signal.target(entry));
         trigger.setStrategyDecision(ThreeCandleEntryGuard.decision(instrument,signal));
-        execution.warmUpOptionLtp(trigger,"Three Candles exact ATM option");
+        String feedOwner="THREE_CANDLE_OPTION:"+request.getUserId()+":"+request.getBrokerCredentialsId()+":"+instrument.exchange()+":"+instrument.symbol();
+        var windowEnd=signal.end().plusMinutes(5).atZone(NiftyThreeCandleRules.IST).toInstant();
+        if(!optionFeeds.warm(feedOwner,option,windowEnd))return waiting(request,"Option full-book subscription pending; scrip="+option.getScripCode());
+        // Warm-up must not hold onto a price observed before subscription/metadata work.
+        quote=underlyingQuotes.cached(underlying.getScripCode(),instrument.exchange());
+        observed=clock.instant();
+        if(!signal.inWindow(LocalDateTime.ofInstant(observed,NiftyThreeCandleRules.IST),instrument.entryCutoff()))
+            return waiting(request,"The fourth-candle entry window has expired");
+        if(!underlyingQuotes.fresh(quote,underlying.getScripCode(),instrument.exchange(),observed))
+            return waiting(request,"Underlying quote expired during option preparation");
+        entry=quote.getLastTradedPrice();
+        var refreshedOption=instrument.atm(signal.side(),entry);
+        if(!Objects.equals(option.getScripCode(),refreshedOption.getScripCode())) {
+            optionFeeds.warm(feedOwner,refreshedOption,windowEnd);
+            return waiting(request,"ATM option changed during preparation; warming scrip="+refreshedOption.getScripCode());
+        }
+        trigger.setEntryPrice(entry);trigger.setTarget1(signal.target(entry));
         if(!signal.crossed(entry)||(signal.pe()?entry>=signal.stop():entry<=signal.stop()))return waiting(request,"Waiting for the fourth-candle breakout");
         var book=quotes.getSharekhanSnapshot(option.getScripCode()).orElse(null);
         var at=clock.instant();
-        if(!signal.inWindow(LocalDateTime.ofInstant(at,NiftyThreeCandleRules.IST),instrument.entryCutoff())
-                ||!underlyingQuotes.fresh(quote,underlying.getScripCode(),instrument.exchange(),at)
-                ||!ThreeCandleEntryGuard.book(book,option.getScripCode(),option.getExchange(),at,Math.multiplyExact((long)option.getLotSize(),request.getLots())))
-            return waiting(request,"Waiting for fresh exact underlying and option quotes with the full entry quantity");
+        if(!signal.inWindow(LocalDateTime.ofInstant(at,NiftyThreeCandleRules.IST),instrument.entryCutoff()))
+            return waiting(request,"The fourth-candle entry window has expired");
+        if(!underlyingQuotes.fresh(quote,underlying.getScripCode(),instrument.exchange(),at))
+            return waiting(request,"Underlying quote expired before option-book admission");
+        long required=ThreeCandleEntryGuard.requiredBookQuantity(option.getExchange(),option.getLotSize(),request.getLots());
+        String bookReason=ThreeCandleEntryGuard.bookReason(book,option.getScripCode(),option.getExchange(),at,required);
+        if(!"READY".equals(bookReason)) {
+            if(Set.of("OPTION_BOOK_MISSING","OPTION_BOOK_STALE").contains(bookReason))optionFeeds.refresh(feedOwner,option);
+            return waiting(request,bookReason+"; scrip="+option.getScripCode()+"; required="+required+" "+ThreeCandleEntryGuard.bookQuantityUnit(option.getExchange())
+                    +"; askQuantity="+(book==null?null:book.getAskQuantity())+"; bookAt="+(book==null?null:book.getLastBookAt())+"; checkedAt="+at);
+        }
         var trade=support.executeTriggeredTrade(trigger);
         return StrategyApplyResponse.builder().templateId(NiftyThreeCandleRules.TEMPLATE).symbol(instrument.symbol()).direction(signal.side())
                 .status("triggered").message("ATM "+signal.side()+" entry requested; fixed C3 underlying stop and 1R target; selected broker execution applies.")

@@ -33,5 +33,20 @@ public class ThreeCandleQuotes {
         result.put("reason",accepted?"FRESH_EXACT_"+quote.getLtpSource():equity(exchange)?spots.reason(code,exchange):"WAITING_FRESH_EXACT_MCX_QUOTE");
         return result;
     }
+    /** Cache-only exact option-book diagnostics; sizing is resolved from the instrument master. */
+    public Map<String,Object> optionBook(org.com.sharekhan.entity.ScriptMasterEntity option,int lots) {
+        if(option==null||option.getScripCode()==null||option.getLotSize()==null
+                ||!Set.of("CE","PE").contains(Objects.toString(option.getOptionType(),""))||lots>1000)
+            throw new IllegalArgumentException("Exact listed option and valid lots required");
+        long required=ThreeCandleEntryGuard.requiredBookQuantity(option.getExchange(),option.getLotSize(),lots);
+        var q=cache.getSharekhanSnapshot(option.getScripCode()).orElse(null);var at=clock.instant();
+        String reason=ThreeCandleEntryGuard.bookReason(q,option.getScripCode(),option.getExchange(),at,required);
+        var result=new LinkedHashMap<String,Object>();result.put("scripCode",option.getScripCode());result.put("exchange",option.getExchange());
+        result.put("symbol",option.getTradingSymbol());result.put("expiry",option.getExpiry());result.put("strike",option.getStrikePrice());
+        result.put("optionType",option.getOptionType());result.put("lotSize",option.getLotSize());result.put("lots",lots);
+        result.put("positionUnits",Math.multiplyExact((long)option.getLotSize(),lots));result.put("requiredBookQuantity",required);
+        result.put("bookQuantityUnit",ThreeCandleEntryGuard.bookQuantityUnit(option.getExchange()));result.put("quote",q);
+        result.put("checkedAt",at);result.put("reason",reason);result.put("accepted","READY".equals(reason));return result;
+    }
     private static boolean equity(String exchange){return "NC".equals(exchange)||"BC".equals(exchange);}
 }

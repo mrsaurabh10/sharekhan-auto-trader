@@ -18,13 +18,30 @@ public final class ThreeCandleEntryGuard {
                 &&recent(quote.getLastLtpAt(),now)&&"SHAREKHAN_WS".equals(quote.getLtpSource())
                 &&sameExchange(exchange,quote.getLtpExchange())&&("scrip:"+code).equals(quote.getLtpProviderIdentity());
     }
+    /** Sharekhan MX depth is contracts; NF/BF depth is underlying units. P&L still uses lot-size units. */
+    public static long requiredBookQuantity(String exchange,int lotSize,int lots) {
+        if(lotSize<1||lots<1||!Set.of("MX","NF","BF").contains(Objects.toString(exchange,"")))throw new IllegalArgumentException("Exact option sizing required");
+        return "MX".equals(exchange)?lots:Math.multiplyExact((long)lotSize,lots);
+    }
+    public static String bookQuantityUnit(String exchange){return "MX".equals(exchange)?"CONTRACTS":"UNITS";}
     public static boolean book(QuoteCacheService.QuoteSnapshot quote,int code,String exchange,Instant now,long quantity) {
-        return quote!=null&&Objects.equals(quote.getScripCode(),code)&&quote.hasBook()&&quote.isCoherentBook()
-                &&Double.isFinite(quote.getBestBid())&&Double.isFinite(quote.getBestAsk())&&quote.getBestBid()>0
-                &&quote.getBestAsk()>=quote.getBestBid()&&recent(quote.getLastBookAt(),now)
-                &&"SHAREKHAN_WS".equals(quote.getBookSource())&&sameExchange(exchange,quote.getBookExchange())
-                &&("scrip:"+code).equals(quote.getBookProviderIdentity())&&quote.getAskQuantity()!=null
-                &&Double.isFinite(quote.getAskQuantity())&&quote.getAskQuantity()>=quantity;
+        return "READY".equals(bookReason(quote,code,exchange,now,quantity));
+    }
+    public static String bookReason(QuoteCacheService.QuoteSnapshot q,int code,String exchange,Instant now,long quantity) {
+        if(q==null)return "OPTION_BOOK_MISSING";
+        if(!Objects.equals(q.getScripCode(),code))return "OPTION_BOOK_SCRIP_MISMATCH";
+        if(!"SHAREKHAN_WS".equals(q.getBookSource()))return "OPTION_BOOK_SOURCE_MISMATCH";
+        if(!sameExchange(exchange,q.getBookExchange()))return "OPTION_BOOK_EXCHANGE_MISMATCH";
+        if(!("scrip:"+code).equals(q.getBookProviderIdentity()))return "OPTION_BOOK_IDENTITY_MISMATCH";
+        if(!q.hasBook()||!q.isCoherentBook()||!Double.isFinite(q.getBestBid())||!Double.isFinite(q.getBestAsk())
+                ||q.getBestAsk()<q.getBestBid())return "OPTION_BOOK_INVALID_OR_INCOHERENT";
+        if(q.getLastBookAt()==null)return "OPTION_BOOK_TIMESTAMP_MISSING";
+        if(q.getLastBookAt().isAfter(now))return "OPTION_BOOK_TIMESTAMP_FUTURE";
+        if(!recent(q.getLastBookAt(),now))return "OPTION_BOOK_STALE";
+        if(quantity<0)return "OPTION_REQUIRED_QUANTITY_INVALID";
+        if(q.getAskQuantity()==null)return "OPTION_ASK_QUANTITY_MISSING";
+        if(!Double.isFinite(q.getAskQuantity())||q.getAskQuantity()<0||q.getAskQuantity()!=Math.rint(q.getAskQuantity()))return "OPTION_ASK_QUANTITY_INVALID";
+        return q.getAskQuantity()>=quantity?"READY":"OPTION_ASK_QUANTITY_INSUFFICIENT";
     }
     @FunctionalInterface
     public interface UnderlyingFreshness {

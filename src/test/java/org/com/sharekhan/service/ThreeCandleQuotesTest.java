@@ -69,13 +69,16 @@ class ThreeCandleQuotesTest {
         var q=fallback();var local=LocalDateTime.ofInstant(now,NiftyThreeCandleRules.IST);
         var option=ScriptMasterEntity.builder().scripCode(20).exchange("BF").optionType("CE").expiry("03/12/2026").strikePrice(84000d).lotSize(20).build();
         var instrument=new StrategyInstrumentResolver.Instrument("BC","SENSEX",sensex,List.of(option),LocalDate.of(2026,12,3),LocalTime.of(9,15),LocalTime.of(15,30),LocalTime.of(15,20));
-        var trade=TriggeredTradeSetupEntity.builder().source(NiftyThreeCandleRules.GENERIC_SOURCE).symbol("SENSEX").exchange("BF").scripCode(20)
+        var trade=TriggeredTradeSetupEntity.builder().source(NiftyThreeCandleRules.GENERIC_SOURCE).symbol("SENSEX").exchange("BF").scripCode(20).lots(1).quantity(20L)
                 .spotScripCode(999901).optionType("CE").expiry("03/12/2026").strikePrice(84000d).stopLoss(83900d).target1(84200d)
                 .strategyDecision("THREE_CANDLE_V1|BC|999901|2026-12-01T09:30|CE|84000.05|83900.0").build();
         assertFalse(ThreeCandleEntryGuard.valid(trade,q,local));
         assertTrue(ThreeCandleEntryGuard.valid(trade,q,local,quotes::fresh));
         var execution=mock(TradeExecutionService.class,CALLS_REAL_METHODS);var instruments=mock(StrategyInstrumentResolver.class);
         ReflectionTestUtils.setField(execution,"entryClock",Clock.fixed(now,NiftyThreeCandleRules.IST));
+        ReflectionTestUtils.setField(execution,"quoteCacheService",cache);
+        when(cache.getSharekhanSnapshot(20)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(20).bestBid(99d).bestAsk(100d).askQuantity(20d)
+                .coherentBook(true).bookSource("SHAREKHAN_WS").bookExchange("BF").bookProviderIdentity("scrip:20").lastBookAt(now).build()));
         ReflectionTestUtils.setField(execution,"threeCandleQuotes",quotes);ReflectionTestUtils.setField(execution,"threeCandleInstruments",instruments);
         when(instruments.resolve("BC","SENSEX",local.toLocalDate())).thenReturn(instrument);
         FnoMoverEntryRiskPolicy.Check check=ReflectionTestUtils.invokeMethod(execution,"checkFnoEntryRisk",trade);assertTrue(check.allowed());
@@ -84,4 +87,14 @@ class ThreeCandleQuotesTest {
         check=ReflectionTestUtils.invokeMethod(execution,"checkFnoEntryRisk",trade);assertFalse(check.allowed());
         assertFalse(ThreeCandleEntryGuard.valid(trade,q,local.plusMinutes(4),quotes::fresh));
     }
+    @Test void optionDiagnosticsKeepContractDepthSeparateFromPositionUnits() {
+        var option=ScriptMasterEntity.builder().scripCode(586597).exchange("MX").tradingSymbol("NATURALGAS").optionType("CE").lotSize(1250).build();
+        var q=QuoteCacheService.QuoteSnapshot.builder().scripCode(586597).bestBid(21.55).bestAsk(21.65).askQuantity(69d)
+                .coherentBook(true).bookSource("SHAREKHAN_WS").bookExchange("MX").bookProviderIdentity("scrip:586597").lastBookAt(now).build();
+        when(cache.getSharekhanSnapshot(586597)).thenReturn(Optional.of(q));
+        var result=quotes.optionBook(option,1);assertEquals(true,result.get("accepted"));assertEquals(1L,result.get("requiredBookQuantity"));
+        assertEquals(1250L,result.get("positionUnits"));assertEquals("CONTRACTS",result.get("bookQuantityUnit"));
+        assertEquals(false,quotes.optionBook(option,70).get("accepted"));verifyNoInteractions(shoonya,mstock,websocket);
+    }
+
 }
