@@ -86,9 +86,7 @@ public class CoveredCallExposure {
   }
 
   private static JSONArray rows(JSONObject value) {
-    if (value == null || value.optInt("status") != 200 || !(value.opt("data") instanceof JSONArray))
-      throw conflict();
-    return value.getJSONArray("data");
+    return CoveredCallHoldings.rows(value);
   }
 
   private static void identity(JSONObject row, Long customer) {

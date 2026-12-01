@@ -113,4 +113,10 @@ class CoveredCallExposureTest {
                     Map.of()))
         .isInstanceOf(RuntimeException.class);
   }
+
+  @Test
+  void liveNoRecordsPositionsAndOrdersAreAnEmptyAccount() {
+    var empty = new JSONObject().put("status", 200).put("data", "no_records");
+    service.verify(snapshot(empty, empty), 123L, "POLICYBZR", Set.of(), Map.of());
+  }
 }

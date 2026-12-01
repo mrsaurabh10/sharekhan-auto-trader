@@ -69,11 +69,7 @@ public class CoveredCallHoldings {
   }
 
   static List<Holding> parse(JSONObject response, Long customer) {
-    if (response == null
-        || response.optInt("status") != 200
-        || !(response.opt("data") instanceof JSONArray data))
-      throw new ResponseStatusException(
-          BAD_GATEWAY, "Broker returned an invalid holdings response");
+    JSONArray data = rows(response);
     Map<String, Holding> result = new LinkedHashMap<>();
     for (int i = 0; i < data.length(); i++) {
       var row = data.getJSONObject(i);
@@ -90,6 +86,9 @@ public class CoveredCallHoldings {
           Math.addExact(
               number(row, "pledge"),
               Math.addExact(number(row, "dpmarginQty"), number(row, "marginQty")));
+      long financed =
+          Math.max(optionalQuantity(row, "dpemfnetQty"), optionalQuantity(row, "emfaval"));
+      encumbered = Math.addExact(encumbered, financed);
       long eligible =
           "Y".equalsIgnoreCase(row.optString("tradingAllowed"))
               ? Math.max(0, Math.min(available, dp - encumbered))
@@ -100,6 +99,20 @@ public class CoveredCallHoldings {
           new Holding(symbol, dp, eligible, Double.isFinite(cost) && cost > 0 ? cost : null));
     }
     return List.copyOf(result.values());
+  }
+
+  static JSONArray rows(JSONObject response) {
+    if (response == null || response.optInt("status") != 200)
+      throw new ResponseStatusException(
+          BAD_GATEWAY, "Broker returned an invalid portfolio response");
+    Object data = response.opt("data");
+    if (data instanceof JSONArray array) return array;
+    if ("no_records".equals(data)) return new JSONArray();
+    throw new ResponseStatusException(BAD_GATEWAY, "Broker returned an invalid portfolio response");
+  }
+
+  private static long optionalQuantity(JSONObject row, String key) {
+    return row.has(key) ? number(row, key) : 0;
   }
 
   private static long number(JSONObject row, String key) {

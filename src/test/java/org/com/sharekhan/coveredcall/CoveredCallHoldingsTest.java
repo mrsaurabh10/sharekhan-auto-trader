@@ -76,4 +76,32 @@ class CoveredCallHoldingsTest {
         .isInstanceOf(RuntimeException.class);
     assertThat(CoveredCallHoldings.parse(response(), 123L)).isEmpty();
   }
+
+  @Test
+  void exactLiveEmptySentinelAllowsAnEmptyAccountButNotUnknownPayloads() {
+    assertThat(
+            CoveredCallHoldings.parse(
+                new JSONObject().put("status", 200).put("data", "no_records"), 123L))
+        .isEmpty();
+    assertThatThrownBy(
+            () ->
+                CoveredCallHoldings.parse(
+                    new JSONObject().put("status", 200).put("data", "unknown"), 123L))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+            () ->
+                CoveredCallHoldings.parse(
+                    new JSONObject().put("status", 403).put("data", "no_records"), 123L))
+        .isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void financedSharesCannotCoverCalls() {
+    assertThat(
+            CoveredCallHoldings.parse(
+                    response(row().put("dpemfnetQty", 400).put("emfaval", 400)), 123L)
+                .getFirst()
+                .eligible())
+        .isEqualTo(150);
+  }
 }
