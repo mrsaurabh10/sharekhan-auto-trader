@@ -22,6 +22,7 @@ public class NiftyThreeCandleFeedLifecycle {
     private final ScriptMasterRepository scripts;
     private final WebSocketSubscriptionService feeds;
     private final Set<String> held=new HashSet<>();
+    private final Set<String> heldFull=new HashSet<>();
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private org.com.sharekhan.strategy.instrument.StrategyInstrumentResolver instruments;
@@ -84,9 +85,13 @@ public class NiftyThreeCandleFeedLifecycle {
         }
         // Acquire first: pausing a subscription must not interrupt its open position's feed.
         for(var entry:desired.entrySet()){
-            if(!feeds.retainLtpFeed(entry.getKey(),entry.getValue()))throw new IllegalStateException("Unable to retain Nifty feed demand");
-            held.add(entry.getKey());
+            boolean full=entry.getValue().startsWith("MX"); // MCX publishes futures prices through its full feed.
+            boolean retained=full?feeds.retainFullFeed(entry.getKey(),entry.getValue()):feeds.retainLtpFeed(entry.getKey(),entry.getValue());
+            if(!retained)throw new IllegalStateException("Unable to retain Three Candles feed demand");
+            if(full){heldFull.add(entry.getKey());if(held.remove(entry.getKey()))feeds.releaseLtpFeed(entry.getKey());}
+            else {held.add(entry.getKey());if(heldFull.remove(entry.getKey()))feeds.releaseFullFeed(entry.getKey());}
         }
         for(String owner:new HashSet<>(held))if(!desired.containsKey(owner)&&!unavailable.contains(owner)){feeds.releaseLtpFeed(owner);held.remove(owner);}
+        for(String owner:new HashSet<>(heldFull))if(!desired.containsKey(owner)&&!unavailable.contains(owner)){feeds.releaseFullFeed(owner);heldFull.remove(owner);}
     }
 }

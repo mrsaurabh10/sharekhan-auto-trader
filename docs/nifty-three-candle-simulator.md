@@ -356,3 +356,8 @@ book snapshot; its individual failing field cannot be proved retrospectively.
 Live diagnosis subsequently observed MX586597 askQuantity69 against the old
 required1250 for one lot, demonstrating the sizing defect. No hypothetical fill
 or missed profit is claimed.
+
+MCX futures reference ownership also uses named full-feed demand, restored on
+reconnect; equity/index references retain LTP-only demand. Post-restart live
+diagnosis observed MX LTP-only subscription sent/connected but no ticks, so
+underlying readiness must be proved from actual received full-feed snapshots.

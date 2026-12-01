@@ -34,7 +34,11 @@ class ThreeCandleFeedSelectionTest {
                 .status(TriggeredTradeStatus.EXECUTED).spotScripCode(100).build();
         when(trades.findBySource(NiftyThreeCandleRules.COMMODITY_SOURCE)).thenReturn(List.of(position));
         when(scripts.findByScripCode(100)).thenReturn(underlying);ng.setStatus("PAUSED");lifecycle.reconcile();
-        assertEquals(List.of("NIFTY_3C_TRADE:50"),feeds.ltpFeedStatus("MX100").get("owners"));
+        assertTrue(feeds.getActiveScripKeys().contains("MX100"));
+        assertTrue(connector.frames.stream().anyMatch(frame->frame.contains("full")&&frame.contains("MX100")));
+        assertFalse(connector.frames.stream().anyMatch(frame->frame.contains("ltp")&&frame.contains("MX100")));
+        int beforeReconnect=connector.frames.size();feeds.connectionLost();feeds.restoreOwnedLtpFeeds();
+        assertEquals(beforeReconnect+1,connector.frames.size());assertTrue(connector.frames.getLast().contains("full"));
         position.setStatus(TriggeredTradeStatus.EXITED_SUCCESS);lifecycle.reconcile();assertFalse(feeds.getActiveScripKeys().contains("MX100"));
         verifyNoInteractions(support);
     }
