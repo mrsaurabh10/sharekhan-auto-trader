@@ -17,6 +17,8 @@ import java.time.LocalDateTime;
 
 @Repository
 public interface TriggerTradeRequestRepository extends JpaRepository<TriggerTradeRequestEntity, Long> {
+    java.util.List<TriggerTradeRequestEntity> findBySource(String source);
+
     List<TriggerTradeRequestEntity> findByStrategyRunId(String runId);
 
     long countByAppUserId(Long appUserId);

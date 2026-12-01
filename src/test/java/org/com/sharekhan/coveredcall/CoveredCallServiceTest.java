@@ -1,0 +1,202 @@
+package org.com.sharekhan.coveredcall;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import java.util.*;
+import org.com.sharekhan.dto.TriggerRequest;
+import org.com.sharekhan.entity.*;
+import org.com.sharekhan.onboarding.UserTradingAccess;
+import org.com.sharekhan.repository.*;
+import org.com.sharekhan.service.*;
+import org.com.sharekhan.strategy.batman.BatmanBooks;
+import org.junit.jupiter.api.*;
+import org.springframework.transaction.support.*;
+
+class CoveredCallServiceTest {
+  BrokerCredentialsRepository brokers = mock(BrokerCredentialsRepository.class);
+  ScriptMasterRepository scripts = mock(ScriptMasterRepository.class);
+  CoveredCallRepository positions = mock(CoveredCallRepository.class);
+  TriggerTradeRequestRepository requests = mock(TriggerTradeRequestRepository.class);
+  TriggeredTradeSetupRepository trades = mock(TriggeredTradeSetupRepository.class);
+  CoveredCallHoldings holdings = mock(CoveredCallHoldings.class);
+  CoveredCallExposure exposure = mock(CoveredCallExposure.class);
+  CurrentUserService current = mock(CurrentUserService.class);
+  UserTradingAccess access = mock(UserTradingAccess.class);
+  TradeExecutionService execution = mock(TradeExecutionService.class);
+  BatmanBooks books = mock(BatmanBooks.class);
+  TransactionTemplate tx = mock(TransactionTemplate.class);
+  CoveredCallService service =
+      new CoveredCallService(
+          brokers, scripts, positions, requests, trades, holdings, exposure, current, access,
+          execution, books, tx);
+  Map<String, CoveredCallPosition> saved = new LinkedHashMap<>();
+  BrokerCredentialsEntity broker;
+
+  @SuppressWarnings("unchecked")
+  @BeforeEach
+  void setup() {
+    broker = BrokerCredentialsEntity.builder().id(2L).appUserId(3L).brokerName("Sharekhan").build();
+    when(brokers.findById(2L)).thenReturn(Optional.of(broker));
+    when(brokers.lockForCoveredCall(2L)).thenReturn(Optional.of(broker));
+    when(current.requireAppUserId()).thenReturn(3L);
+    when(scripts.findById(11))
+        .thenReturn(
+            Optional.of(
+                ScriptMasterEntity.builder()
+                    .scripCode(11)
+                    .tradingSymbol("POLICYBZR")
+                    .exchange("NC")
+                    .tickSize(.05)
+                    .build()));
+    when(scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("NF", "POLICYBZR"))
+        .thenReturn(
+            List.of(
+                ScriptMasterEntity.builder()
+                    .scripCode(22)
+                    .tradingSymbol("POLICYBZR")
+                    .exchange("NF")
+                    .instrumentType("OS")
+                    .optionType("CE")
+                    .strikePrice(1240d)
+                    .expiry("31/12/2099")
+                    .lotSize(350)
+                    .tickSize(.05)
+                    .build()));
+    when(holdings.load(broker))
+        .thenReturn(List.of(new CoveredCallHoldings.Holding("POLICYBZR", 350, 350, 1000d)));
+    when(tx.execute(any()))
+        .thenAnswer(
+            i ->
+                ((TransactionCallback<Object>) i.getArgument(0))
+                    .doInTransaction(new SimpleTransactionStatus()));
+    when(positions.findByBrokerIdOrderByCreatedAtDesc(2L))
+        .thenAnswer(i -> new ArrayList<>(saved.values()));
+    when(positions.findByBrokerIdAndSubmissionKey(eq(2L), anyString()))
+        .thenAnswer(
+            i ->
+                saved.values().stream()
+                    .filter(p -> p.getSubmissionKey().equals(i.getArgument(1)))
+                    .findFirst());
+    when(positions.findById(anyString()))
+        .thenAnswer(i -> Optional.ofNullable(saved.get(i.getArgument(0))));
+    when(positions.saveAndFlush(any()))
+        .thenAnswer(
+            i -> {
+              CoveredCallPosition p = i.getArgument(0);
+              saved.put(p.getId(), p);
+              return p;
+            });
+    when(positions.save(any())).thenAnswer(i -> i.getArgument(0));
+    when(execution.executeTriggeredTrade(any()))
+        .thenAnswer(
+            i -> {
+              TriggerRequest r = i.getArgument(0);
+              assertThat(CoveredCallRules.authorized(r)).isTrue();
+              return TriggerTradeRequestEntity.builder().id(9L).build();
+            });
+  }
+
+  CoveredCallService.Order order(String key) {
+    return new CoveredCallService.Order(2L, 11, 22, 1, null, 50d, key);
+  }
+
+  @Test
+  void saleReservesExactSharesAndUsesStandardPipeline() {
+    var p = service.submit(order("11111111-1111-1111"), false);
+    assertThat(p.getUnits()).isEqualTo(350);
+    assertThat(p.getRequestId()).isEqualTo(9);
+    var captor = org.mockito.ArgumentCaptor.forClass(TriggerRequest.class);
+    verify(execution).executeTriggeredTrade(captor.capture());
+    assertThat(captor.getValue().getAction()).isEqualTo("SELL");
+    assertThat(captor.getValue().getQuantity()).isEqualTo(1);
+    assertThat(captor.getValue().getExpiry()).isEqualTo("31/12/2099");
+    verify(exposure).verify(broker, "POLICYBZR");
+  }
+
+  @Test
+  void anotherCallCannotReuseReservedShares() {
+    service.submit(order("11111111-1111-1111"), false);
+    assertThatThrownBy(() -> service.submit(order("22222222-2222-2222"), false))
+        .hasMessageContaining("Insufficient");
+    verify(execution, times(1)).executeTriggeredTrade(any());
+  }
+
+  @Test
+  void duplicateSubmissionReturnsOriginalWithoutNewOrder() {
+    var a = service.submit(order("11111111-1111-1111"), false);
+    assertThat(service.submit(order("11111111-1111-1111"), false)).isSameAs(a);
+    verify(execution, times(1)).executeTriggeredTrade(any());
+  }
+
+  @Test
+  void unknownBrokerOutcomeRetainsReservationAndNeverResubmits() {
+    doThrow(new IllegalStateException("unknown")).when(execution).executeTriggeredTrade(any());
+    assertThatThrownBy(() -> service.submit(order("11111111-1111-1111"), false))
+        .hasMessageContaining("review");
+    assertThat(saved.values().iterator().next().isReleased()).isFalse();
+    service.submit(order("11111111-1111-1111"), false);
+    verify(execution, times(1)).executeTriggeredTrade(any());
+  }
+
+  @Test
+  void missingSharesCanBeBoughtButDoNotPermitCallSale() {
+    when(holdings.load(broker)).thenReturn(List.of());
+    var buy = new CoveredCallService.Order(2L, 11, 22, 1, 350, 1200d, "11111111-1111-1111");
+    var p = service.submit(buy, true);
+    assertThat(p.getKind()).isEqualTo("BUY_STOCK");
+    assertThat(p.getUnits()).isEqualTo(350);
+    assertThatThrownBy(() -> service.submit(order("22222222-2222-2222"), false))
+        .hasMessageContaining("Insufficient");
+    assertThatThrownBy(
+            () ->
+                service.submit(
+                    new CoveredCallService.Order(2L, 11, 22, 1, 350, 1200d, "33333333-3333-3333"),
+                    true))
+        .hasMessageContaining("purchase already exists");
+  }
+
+  @Test
+  void crossAccountAndWrongCallAreRejected() {
+    when(current.requireAppUserId()).thenReturn(4L);
+    assertThatThrownBy(() -> service.submit(order("11111111-1111-1111"), false))
+        .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    when(current.requireAppUserId()).thenReturn(3L);
+    assertThatThrownBy(
+            () ->
+                service.submit(
+                    new CoveredCallService.Order(2L, 11, 23, 1, null, 50d, "11111111-1111-1111"),
+                    false))
+        .hasMessageContaining("unexpired call");
+    verifyNoInteractions(execution);
+  }
+
+  @Test
+  void invalidTickAndExcessPurchaseAreRejected() {
+    assertThatThrownBy(
+            () ->
+                service.submit(
+                    new CoveredCallService.Order(2L, 11, 22, 1, null, 50.01, "11111111-1111-1111"),
+                    false))
+        .hasMessageContaining("tick");
+    when(holdings.load(broker)).thenReturn(List.of());
+    assertThatThrownBy(
+            () ->
+                service.submit(
+                    new CoveredCallService.Order(2L, 11, 22, 1, 351, 1200d, "11111111-1111-1111"),
+                    true))
+        .hasMessageContaining("missing shares");
+    verifyNoInteractions(execution);
+  }
+
+  @Test
+  void stockPurchaseQuoteRequiresOnlyMissingShares() {
+    var preview =
+        service.preview(
+            new CoveredCallService.Order(2L, 11, 22, 2, null, 50d, "11111111-1111-1111"));
+    assertThat(preview.get("averagePrice")).isNull();
+    verify(books).book(11, "NC", true, 350);
+    verify(books).book(22, "NF", false, 700);
+  }
+}

@@ -1,0 +1,116 @@
+package org.com.sharekhan.coveredcall;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+import java.util.*;
+import org.json.*;
+import org.junit.jupiter.api.Test;
+
+class CoveredCallExposureTest {
+  org.com.sharekhan.repository.ScriptMasterRepository scripts =
+      mock(org.com.sharekhan.repository.ScriptMasterRepository.class);
+  CoveredCallExposure service = new CoveredCallExposure(null, null, null, null, scripts);
+
+  JSONObject response(JSONObject... rows) {
+    return new JSONObject().put("status", 200).put("data", new JSONArray(rows));
+  }
+
+  CoveredCallHoldings.Exposure snapshot(JSONObject positions, JSONObject orders) {
+    return new CoveredCallHoldings.Exposure(positions, orders);
+  }
+
+  JSONObject order() {
+    return new JSONObject()
+        .put("customerId", 123)
+        .put("tradingSymbol", "POLICYBZR")
+        .put("buySell", "S")
+        .put("orderId", "EXT-1")
+        .put("execQty", 0)
+        .put("orderStatus", "Pending");
+  }
+
+  @Test
+  void emptyAccountPassesAndExternalWorkingSellBlocks() {
+    service.verify(snapshot(response(), response()), 123L, "POLICYBZR", Set.of(), Map.of());
+    assertThatThrownBy(
+            () ->
+                service.verify(
+                    snapshot(response(), response(order())), 123L, "POLICYBZR", Set.of(), Map.of()))
+        .hasMessageContaining("reconciliation");
+  }
+
+  @Test
+  void confirmedOwnSellDoesNotDoubleCountButUnknownFillBlocks() {
+    service.verify(
+        snapshot(response(), response(order())), 123L, "POLICYBZR", Set.of("EXT-1"), Map.of());
+    assertThatThrownBy(
+            () ->
+                service.verify(
+                    snapshot(
+                        response(),
+                        response(order().put("execQty", 350).put("orderStatus", "Cancelled"))),
+                    123L,
+                    "POLICYBZR",
+                    Set.of(),
+                    Map.of()))
+        .hasMessageContaining("reconciliation");
+  }
+
+  @Test
+  void cancelledUnfilledExternalSellDoesNotReserve() {
+    service.verify(
+        snapshot(response(), response(order().put("orderStatus", "Cancelled"))),
+        123L,
+        "POLICYBZR",
+        Set.of(),
+        Map.of());
+  }
+
+  @Test
+  void extraShortCallPositionBlocks() {
+    var script =
+        org.com.sharekhan.entity.ScriptMasterEntity.builder()
+            .scripCode(22)
+            .optionType("CE")
+            .build();
+    when(scripts.findById(22)).thenReturn(Optional.of(script));
+    var position =
+        new JSONObject()
+            .put("customerId", 123)
+            .put("tradingSymbol", "POLICYBZR")
+            .put("exchange", "NF")
+            .put("netQty", -700)
+            .put("scripCode", 22);
+    assertThatThrownBy(
+            () ->
+                service.verify(
+                    snapshot(response(position), response()),
+                    123L,
+                    "POLICYBZR",
+                    Set.of(),
+                    Map.of(22, 350L)))
+        .hasMessageContaining("reconciliation");
+    position.put("netQty", -350);
+    service.verify(
+        snapshot(response(position), response()), 123L, "POLICYBZR", Set.of(), Map.of(22, 350L));
+  }
+
+  @Test
+  void unrecognizedOrWrongAccountDataFailsClosed() {
+    assertThatThrownBy(
+            () ->
+                service.verify(
+                    snapshot(new JSONObject(), response()), 123L, "POLICYBZR", Set.of(), Map.of()))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+            () ->
+                service.verify(
+                    snapshot(response(), response(order().put("customerId", 999))),
+                    123L,
+                    "POLICYBZR",
+                    Set.of(),
+                    Map.of()))
+        .isInstanceOf(RuntimeException.class);
+  }
+}

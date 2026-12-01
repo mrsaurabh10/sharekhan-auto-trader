@@ -18,5 +18,9 @@ public interface BrokerCredentialsRepository extends JpaRepository<BrokerCredent
     Optional<BrokerCredentialsEntity> findTopByBrokerNameAndCustomerIdAndActiveTrue(String brokerName, Long customerId);
     List<BrokerCredentialsEntity> findAllByBrokerNameAndCustomerId(String brokerName, Long customerId);
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select b from BrokerCredentialsEntity b where b.id = :id")
+    Optional<BrokerCredentialsEntity> lockForCoveredCall(@org.springframework.data.repository.query.Param("id") Long id);
+
     // legacy/misc helpers removed
 }

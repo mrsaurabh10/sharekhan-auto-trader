@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Covered Call · AutoTrader</title>
+<meta name="cc-csrf-header" th:content="${_csrf.headerName}"><meta name="cc-csrf-token" th:content="${_csrf.token}">
+<link rel="stylesheet" href="/portal/portal.css"><link rel="stylesheet" href="/portal/covered-call.css?v=20261202">
+<script src="/portal/covered-call.js?v=20261202" defer></script></head>
+<body><a class="skip-link" href="#main">Skip to covered call</a><div class="shell">
+<aside class="sidebar"><a class="brand" href="/dashboard"><span class="brand-mark">↗</span> AutoTrader</a>
+<nav aria-label="Main navigation"><a href="/dashboard">My workspace</a><a href="/stock-analysis">Stock Analysis</a><a href="/covered-call" aria-current="page">Covered Call</a></nav></aside>
+<div class="workspace"><header class="topbar"><div><span class="eyebrow">STOCK + CALL OPTION</span><div class="section-note">Hold shares. Choose your selling price.</div></div><a href="/dashboard">My workspace</a></header>
+<main class="page" id="main"><div class="page-heading"><div><div class="eyebrow">PORTFOLIO STRATEGY</div><h1>Covered Call</h1><p>Select your shares and the exact call to sell. Buy missing shares separately before covering a call.</p></div><button id="ccRefresh" type="button" class="secondary">Refresh holdings &amp; positions</button></div>
+<p id="ccStatus" class="notice" role="status" aria-live="polite">Loading your accounts…</p>
+<div class="cc-layout"><section class="card"><h2>1. Your shares</h2>
+<label>Broker account<select id="ccAccount"><option value="">Choose an account</option></select></label>
+<p id="ccAccountNote" class="muted">Holdings integration is currently available for Sharekhan. Other accounts remain visible with their availability.</p>
+<label>Your holdings<select id="ccHolding"><option value="">Choose a holding or search a stock below</option></select></label>
+<label>Find a stock to buy or cover<input id="ccSearch" type="search" placeholder="Search symbol, e.g. POLICYBZR" autocomplete="off"></label>
+<label>Stock<select id="ccStock"><option value="">Choose a stock</option></select></label>
+<div id="ccInventory" class="cc-summary">Select an account and stock to see coverage.</div>
+<h2>2. Your call option</h2>
+<label>Exact expiry and strike<select id="ccCall"><option value="">Choose a stock first</option></select></label>
+<div class="cc-fields"><label>Lots to sell<input id="ccLots" type="number" min="1" max="1000" step="1" value="1"></label>
+<label>Minimum call premium (₹)<input id="ccPremium" type="number" min="0.01" step="0.05" inputmode="decimal"></label></div>
+<p id="ccContract" class="muted">Only listed stock calls on the selected underlying are shown.</p>
+<button id="ccPreview" class="primary" type="button" disabled>Check coverage &amp; prices</button>
+</section><section class="card"><h2>3. Review your position</h2><div id="ccReview" class="cc-summary">Choose the exact call, lots and premium to review.</div>
+<p id="ccQuotes" class="muted"></p><div id="ccPayoff"></div>
+<div id="ccBuyPanel" hidden><h3>Buy missing shares</h3><p>Submit a delivery purchase, then refresh after settlement. The call will require a separate confirmation once eligible holdings are available.</p>
+<div class="cc-fields"><label>Shares to buy<input id="ccBuyQty" type="number" min="1" step="1"></label><label>Maximum stock price (₹)<input id="ccBuyPrice" type="number" min="0.01" step="0.05" inputmode="decimal"></label></div>
+<button type="button" id="ccBuy" class="primary" disabled>Review stock purchase</button></div>
+<button type="button" id="ccSell" class="primary" disabled>Review call sale</button>
+<p class="muted">Combined P&amp;L is before charges and uses only the shares allocated to this call. Stock downside remains; upside is capped at the strike. Physical-settlement charges are unverified. No scheduled call exit is configured. If held to expiry, settlement and any broker square-off follow your broker’s rules; confirm delivery eligibility and charges with the broker.</p>
+</section></div>
+<section class="card cc-section"><div class="row"><h2>Your covered call orders &amp; positions</h2></div><p class="muted">Pending or uncertain orders retain their share reservation. A stock purchase counts as coverage only after it appears in eligible settled holdings. Orders placed outside this app can change coverage; refresh and review your broker account.</p><div id="ccPositions" class="cc-positions">Select an account.</div></section>
+<dialog id="ccConfirm"><form method="dialog"><h2 id="ccConfirmTitle">Confirm order</h2><p id="ccConfirmText"></p><p>Submitting sends an order to the selected account. A submitted order may remain pending or fill partially.</p><div class="row"><button value="cancel" class="secondary">Back</button><button id="ccConfirmSubmit" class="primary" value="confirm">Confirm order</button></div></form></dialog>
+</main></div></div></body></html>

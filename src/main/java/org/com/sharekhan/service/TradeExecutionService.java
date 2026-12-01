@@ -1622,6 +1622,9 @@ public class TradeExecutionService {
      * direct API calls cannot be sent down the F&O lookup path.
      */
     private String normalizedEntryAction(TriggerRequest request) {
+        boolean covered = org.com.sharekhan.coveredcall.CoveredCallRules.owns(request.getSource());
+        if (covered && !org.com.sharekhan.coveredcall.CoveredCallRules.authorized(request))
+            throw new InvalidTradeRequestException("Covered call entries require a server-owned reservation");
         boolean batman=org.com.sharekhan.strategy.batman.BatmanRules.owns(request.getSource());
         if(batman && (runCoordinator==null || !runCoordinator.ownsBatmanEntry(request)))
             throw new InvalidTradeRequestException("Batman entries require the server-owned strategy evaluation context");
@@ -1631,7 +1634,7 @@ public class TradeExecutionService {
             throw new InvalidTradeRequestException("Nifty three-candle entries are owned by the Simulator paper strategy");
         String action = request.getAction() == null ? (org.com.sharekhan.strategy.SpotAtrPreviousDayBigTradePlusSellStrategy.isSell(request.getSource()) ? "SELL" : "BUY") : request.getAction().trim().toUpperCase(Locale.ROOT);
         if (!Set.of("BUY", "SELL").contains(action)) throw new InvalidTradeRequestException("Entry action must be BUY or SELL");
-        if ("SELL".equals(action) && !batman && (!isCashEquityExchange(request.getExchange()) || (request.getOptionType() != null && !request.getOptionType().isBlank()) || !Boolean.TRUE.equals(request.getIntraday())))
+        if ("SELL".equals(action) && !batman && !covered && (!isCashEquityExchange(request.getExchange()) || (request.getOptionType() != null && !request.getOptionType().isBlank()) || !Boolean.TRUE.equals(request.getIntraday())))
             throw new InvalidTradeRequestException("SELL entries require intraday cash equity");
         if(batman && (!"NF".equals(request.getExchange()) || !Set.of("CE","PE").contains(request.getOptionType())
                 || !Boolean.FALSE.equals(request.getIntraday()) || !Boolean.FALSE.equals(request.getTslEnabled()) || request.getStopLoss()!=null
@@ -1929,7 +1932,7 @@ public class TradeExecutionService {
         final boolean isNoStrikeExchange = isCashEquityExchange(exch);
         ScriptMasterEntity script = resolveScriptForRequest(request, isNoStrikeExchange);
 
-        if (!isNoStrikeExchange && !org.com.sharekhan.strategy.batman.BatmanRules.owns(request.getSource())) {
+        if (!isNoStrikeExchange && !org.com.sharekhan.coveredcall.CoveredCallRules.owns(request.getSource()) && !org.com.sharekhan.strategy.batman.BatmanRules.owns(request.getSource())) {
             Double optionLtp = resolveEntryReferencePrice(script.getScripCode(), "executeTriggeredTrade",
                     () -> entryQuoteWindowOpen(request.getSource()));
             if (optionLtp == null) {
@@ -3077,6 +3080,9 @@ public class TradeExecutionService {
         auditEntryOutcome(trade, "ENTRY_CANCEL_REQUESTED", reason, trade.getOrderId(), null);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.com.sharekhan.coveredcall.CoveredCallGuard coveredCallGuard;
+
     private OrderPlacementResult attemptEntryPlacement(TriggeredTradeSetupEntity trigger,
                                                        double ltp,
                                                        BrokerContext ctx,
@@ -3089,6 +3095,20 @@ public class TradeExecutionService {
                                                        BrokerContext ctx,
                                                        BrokerService brokerService,
                                                        boolean chaseEntryUntilExecuted) {
+        if(org.com.sharekhan.coveredcall.CoveredCallRules.owns(trigger.getSource())) {
+            if(coveredCallGuard==null || !(brokerService instanceof org.com.sharekhan.service.broker.SharekhanBrokerService))
+                throw new InvalidTradeRequestException("This adapter does not support verified covered call execution");
+            var reservation=coveredCallGuard.position(trigger);
+            boolean buy=!TradeSide.isShort(trigger);
+            var q=batmanBooks.book(trigger.getScripCode(),trigger.getExchange(),buy,trigger.getQuantity());
+            if(!org.com.sharekhan.strategy.batman.BatmanBooks.valid(q,Instant.now()))
+                throw new EntryNotReadyException("Waiting for a fresh exact-contract book; no order submitted");
+            double price=buy?q.getBestAsk():q.getBestBid();
+            Double depth=buy?q.getAskQuantity():q.getBidQuantity();
+            if(depth==null || depth<trigger.getQuantity() || (buy?price>reservation.getLimitPrice()+1e-7:price<reservation.getLimitPrice()-1e-7))
+                throw new EntryNotReadyException("Current price or quantity is outside your covered call limit; no order submitted");
+            return brokerService.placeOrder(trigger,ctx,reservation.getLimitPrice());
+        }
         if (org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trigger.getSource())
                 && !validThreeCandleEntry(trigger))
             throw new EntryNotReadyException("Three-candle entry window, exact underlying quote or breakout is no longer valid");
@@ -6688,7 +6708,8 @@ public class TradeExecutionService {
 
         var batmanPrice=batmanMarketEntry==null?java.util.OptionalDouble.empty():batmanMarketEntry.requestPrice(requestEntity);
         if(batmanPrice.isPresent())ltp=batmanPrice.getAsDouble();
-        if (!isMxExchange && batmanPrice.isEmpty()) {
+        if(org.com.sharekhan.coveredcall.CoveredCallRules.owns(requestEntity.getSource())) ltp=requestEntity.getEntryPrice();
+        if (!isMxExchange && batmanPrice.isEmpty() && !org.com.sharekhan.coveredcall.CoveredCallRules.owns(requestEntity.getSource())) {
             ltp = resolveEntryReferencePrice(optionScripCode, "executeTradeFromEntity",
                     () -> entryQuoteWindowOpen(requestEntity.getSource()));
 

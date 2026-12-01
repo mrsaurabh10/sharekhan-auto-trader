@@ -1,0 +1,35 @@
+# Covered Call
+
+Page: `/covered-call`. Linked from the personal portal and admin dashboard.
+API: `/api/covered-calls/*`. Requires a signed-in USER or ADMIN; mutations require CSRF.
+Users can access only their own broker account. Administrators explicitly select an owned account to manage.
+
+The definition and payoff calculations are broker independent. The first holdings/exposure adapter is Sharekhan, with NSE cash stocks and their exact listed NSE stock calls. Other accounts are displayed as unsupported rather than given fabricated holdings. No separate Simulator holdings or fill engine was introduced.
+
+## Workflow
+
+Select account, existing holding or cash stock, exact call expiry/strike, lots and minimum call premium. Review coverage and prices, then explicitly confirm the call sale. Contract lot size comes from the script master, not a constant. Quantities are lots on the call form and shares on the delivery-purchase form.
+
+When shares are missing, review and confirm a separate stock BUY with a maximum price. There is no automatic call sale. Only broker-reported eligible settled holdings count as coverage; receivables and a submitted or filled purchase alone are insufficient. Existing unsettled purchase submissions prevent duplicate buys.
+
+The backend serializes reservation creation with a database lock on the broker account and a unique submission key. The reservation and dispatch claim commit before execution. Unknown outcomes retain the reservation and must be reconciled; HTTP retries cannot submit the same key twice. A restart does not free shares. Definitive no-order admission failures and confirmed closed calls can release reservations; ambiguous failures cannot.
+
+Holdings checks use the account-scoped saved Sharekhan session and validate response customer identity. Eligible quantity is conservatively bounded by settled DP quantity, available quantity, and encumbered quantities. Duplicate or malformed holdings fail closed. Existing broker same-stock sell orders and short calls must reconcile with known app orders/positions; unrecognized exposure payloads block sale. The strict position parser expects account identity, stock symbol, exchange, scrip code and `netQty`; compatibility with an authenticated production response remains to be checked before rollout.
+
+Orders use the standard TradeExecutionService request, entry, fill, persistence and square-off pipeline. Final admission rechecks reservation, account trading permission, eligible holdings, exact-contract book freshness/depth and the user's limit. Sharekhan covered calls use INVESTMENT for SELL and BUY-back, with no unscoped token fallback. Each covered-call or stock-buy submission makes at most one SDK placement attempt. Generic entry chasing cannot modify the reviewed limit; exit modifications remain in the normal buyback workflow. No new live session, broker trading activation or order was performed during development.
+
+## P&L and expiry
+
+Preview shows hypothetical expiry P&L at the requested limit premium, allocated shares' verified average cost, capped upside and expiry breakeven. Position combined gross P&L uses confirmed actual entry fill price, fresh stock bid and option ask (or confirmed call buyback price). Unconfirmed/partial fills, missing cost or missing fresh prices withhold combined P&L. It excludes charges, taxes and dividends; it is not net profit or an executable fill guarantee.
+
+No automatic expiry exit, rollover, whole-position close, or physical-delivery consent workflow is added. The page explains that settlement or broker square-off follows the broker's rules if calls remain open. Sharekhan physical-settlement charges and delivery authorisation requirements are not assumed. Buying back the call uses the existing owned-trade square-off endpoint; shares remain held. Contract/quantity editing through the generic execution-edit endpoint is blocked for these reserved positions.
+
+## Validation and rollout
+
+Unit tests cover holdings, account isolation, source spoofing, call identity, quantity/tick validation, duplicate submissions, unknown outcomes, buy-before-sell, final order admission, broker conflicts and payoff arithmetic. MVC tests render both roles and verify authentication/CSRF. JPA tests verify restart persistence and submission-key uniqueness. Browser checks use mocked data only, for existing/insufficient/zero holdings, explicit confirmation, a single stock purchase, and no automatic call sale, on desktop and mobile.
+
+Production rollout is not part of this change. Hibernate's existing ddl-auto update setting creates the new `covered_call_position` table when deployed. An explicit PostgreSQL schema is supplied separately for controlled deployments. Before a live rollout, verify authenticated holdings and exposure field compatibility, confirm Sharekhan settlement requirements, and review the release. Do not test by placing real trades.
+
+Public API schema sources checked on 2026-12-02:
+- https://www.sharekhan.com/trading-api/documentation/holdings-and-limits
+- https://www.sharekhan.com/trading-api/documentation/overview (Holdings and daily orders documentation payloads)

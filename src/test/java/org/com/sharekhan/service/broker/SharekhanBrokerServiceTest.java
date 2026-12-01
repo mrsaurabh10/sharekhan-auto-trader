@@ -339,4 +339,32 @@ class SharekhanBrokerServiceTest {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,()->org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade,day.atTime(23,30)));
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,()->org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade,day.atTime(8,59)));
     }
+
+    @Test void coveredCallUsesScopedSessionAndInvestmentForSellAndBuyback() throws Throwable {
+        var tokens=org.mockito.Mockito.mock(org.com.sharekhan.auth.TokenStoreService.class);
+        var repository=org.mockito.Mockito.mock(org.com.sharekhan.repository.ScriptMasterRepository.class);
+        var sdk=org.mockito.Mockito.mock(com.sharekhan.SharekhanConnect.class);
+        var service=org.mockito.Mockito.spy(new SharekhanBrokerService(tokens,repository));
+        org.mockito.Mockito.when(tokens.getSavedTokenInfoForBrokerCredentials(org.com.sharekhan.enums.Broker.SHAREKHAN,2L))
+            .thenReturn(new org.com.sharekhan.auth.TokenStoreService.TokenInfo("scoped","key",1L,3L,2L));
+        org.mockito.Mockito.doReturn(sdk).when(service).createClient("key","scoped");
+        org.mockito.Mockito.when(repository.findById(22)).thenReturn(java.util.Optional.of(org.com.sharekhan.entity.ScriptMasterEntity.builder().scripCode(22).exchange("NF").tickSize(.05).build()));
+        org.mockito.Mockito.when(sdk.placeOrder(org.mockito.ArgumentMatchers.any())).thenReturn(new JSONObject().put("status",200).put("data",new JSONObject().put("orderId","CC-ORDER")));
+        var trade=TriggeredTradeSetupEntity.builder().id(9L).appUserId(3L).brokerCredentialsId(2L).scripCode(22).symbol("POLICYBZR").exchange("NF").entryAction("SELL").intraday(false).source("covered-call:test").quantity(350L).entryPrice(50d).build();
+        var context=new BrokerContext(1L,"key","CLIENT","Sharekhan",2L);
+        service.placeOrder(trade,context,50);service.placeExitOrder(trade,context,45);
+        var captured=org.mockito.ArgumentCaptor.forClass(com.sharekhan.model.OrderParams.class);
+        org.mockito.Mockito.verify(sdk,org.mockito.Mockito.times(2)).placeOrder(captured.capture());
+        assertThat(captured.getAllValues()).extracting(o->o.transactionType).containsExactly("S","B");
+        assertThat(captured.getAllValues()).allSatisfy(o->assertThat(o.productType).isEqualTo("INVESTMENT"));
+        org.mockito.Mockito.verify(tokens,org.mockito.Mockito.never()).getAccessToken(org.mockito.ArgumentMatchers.any(org.com.sharekhan.enums.Broker.class));
+    }
+
+    @Test void genericEntryChaseCannotChangeReviewedCoveredCallLimit() {
+        var tokens=org.mockito.Mockito.mock(org.com.sharekhan.auth.TokenStoreService.class);
+        var service=new SharekhanBrokerService(tokens,null);
+        var trade=TriggeredTradeSetupEntity.builder().source("covered-call:test").status(org.com.sharekhan.enums.TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION).entryAction("SELL").entryPrice(50d).build();
+        assertThat(service.modifyEntryOrder(trade,new BrokerContext(),"ORDER",49).isSuccess()).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(tokens);
+    }
 }

@@ -136,6 +136,8 @@ public class TradeExecutionController {
                     if (!currentUserService.isAdmin() && !ownedByCurrentUser(trade.getAppUserId())) {
                         return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Forbidden: cannot update another user's execution");
                     }
+                    if(org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource()))
+                        return ResponseEntity.status(HttpStatus.CONFLICT).body("Covered call contract and quantity are reserved; use call buyback to close this position");
                     boolean changed = false;
                     boolean tslChanged = false;
                     boolean recalculatedAtrLevels = false;
