@@ -26,7 +26,14 @@ public final class ThreeCandleEntryGuard {
                 &&("scrip:"+code).equals(quote.getBookProviderIdentity())&&quote.getAskQuantity()!=null
                 &&Double.isFinite(quote.getAskQuantity())&&quote.getAskQuantity()>=quantity;
     }
+    @FunctionalInterface
+    public interface UnderlyingFreshness {
+        boolean test(QuoteCacheService.QuoteSnapshot quote,int code,String exchange,Instant now);
+    }
     public static boolean valid(TriggeredTradeSetupEntity trade,QuoteCacheService.QuoteSnapshot quote,LocalDateTime now) {
+        return valid(trade,quote,now,ThreeCandleEntryGuard::fresh);
+    }
+    public static boolean valid(TriggeredTradeSetupEntity trade,QuoteCacheService.QuoteSnapshot quote,LocalDateTime now,UnderlyingFreshness freshness) {
         try {
             var fields=trade.getStrategyDecision().split("\\|",-1);
             if(fields.length!=7||!"THREE_CANDLE_V1".equals(fields[0]))return false;
@@ -39,7 +46,7 @@ public final class ThreeCandleEntryGuard {
                     ||!Double.isFinite(trigger)||!Double.isFinite(stop)||stop<=0||trigger<=0)return false;
             var cutoff="MX".equals(fields[1])?LocalTime.of(23,0):LocalTime.of(15,30);
             if(now.isBefore(end)||!now.isBefore(end.plusMinutes(5))||!now.toLocalTime().isBefore(cutoff))return false;
-            if(!fresh(quote,code,fields[1],now.atZone(NiftyThreeCandleRules.IST).toInstant()))return false;
+            if(quote==null||!Objects.equals(quote.getScripCode(),code)||!freshness.test(quote,code,fields[1],now.atZone(NiftyThreeCandleRules.IST).toInstant()))return false;
             double price=quote.getLastTradedPrice();
             return pe?price<=trigger&&price<stop&&trade.getTarget1()!=null&&price>trade.getTarget1()
                     :price>=trigger&&price>stop&&trade.getTarget1()!=null&&price<trade.getTarget1();

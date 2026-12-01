@@ -83,5 +83,13 @@ class QuotePayloadParserTest {
                 "{\"scripCode\":\"NF77351\",\"exchange\":\"NSE\"}"))).isNull();
     }
 
+    @Test void mcxDeclaredIdentityIsPreservedWithoutGuessingNumericTokens() throws Exception {
+        assertEquals("MX",QuotePayloadParser.exchange(MAPPER.readTree("{\"exchangeCode\":\"MX\",\"scripCode\":578249}")));
+        assertEquals("MX",QuotePayloadParser.exchange(MAPPER.readTree("{\"exchange\":\"MCX\",\"scripCode\":578249}")));
+        assertEquals("MX",QuotePayloadParser.exchange(MAPPER.readTree("{\"scripCode\":\"MX578249\"}")));
+        assertNull(QuotePayloadParser.exchange(MAPPER.readTree("{\"scripCode\":578249}")));
+        assertNull(QuotePayloadParser.exchange(MAPPER.readTree("{\"exchangeCode\":\"MX\",\"scripCode\":\"NF578249\"}")));
+    }
+
 }
 

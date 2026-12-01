@@ -27,11 +27,12 @@ class ThreeCandleInstrumentStrategyTest {
     final NaturalGasDataPolicy dataPolicy=new NaturalGasDataPolicy(NaturalGasDataMode.FULL_SESSION,NaturalGasCandleSource.SHOONYA_TPS);
     final NiftyThreeCandleMarketData equity=mock(NiftyThreeCandleMarketData.class);
     final QuoteCacheService quotes=mock(QuoteCacheService.class);
+    final ThreeCandleQuotes underlyingQuotes=mock(ThreeCandleQuotes.class);
     final TradeExecutionService execution=mock(TradeExecutionService.class);
     final StrategySupport support=mock(StrategySupport.class);
     final NseMarketCalendar calendar=mock(NseMarketCalendar.class);
     final StrategyRunCoordinator runs=mock(StrategyRunCoordinator.class);
-    final ThreeCandleInstrumentStrategy strategy=new ThreeCandleInstrumentStrategy(resolver,brokers,requests,trades,commodity,dataPolicy,equity,quotes,execution,support,calendar,runs);
+    final ThreeCandleInstrumentStrategy strategy=new ThreeCandleInstrumentStrategy(resolver,brokers,requests,trades,commodity,dataPolicy,equity,quotes,underlyingQuotes,execution,support,calendar,runs);
     final LocalDate day=LocalDate.of(2026,11,30);
     final LocalDateTime now=day.atTime(19,1);
     final Instant instant=now.atZone(NiftyThreeCandleRules.IST).toInstant();
@@ -61,6 +62,9 @@ class ThreeCandleInstrumentStrategyTest {
         when(quotes.getSnapshot(1)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(1).lastTradedPrice(price)
                 .lastLtpAt(instant).ltpSource("SHAREKHAN_WS").ltpExchange("MX").ltpProviderIdentity("scrip:1").build()));
         when(quotes.getSnapshot(2)).thenReturn(Optional.of(book(2500d)));
+        when(quotes.getSharekhanSnapshot(anyInt())).thenAnswer(c->quotes.getSnapshot(c.getArgument(0)));
+        when(underlyingQuotes.current(1,"MX")).thenAnswer(c->quotes.getSnapshot(1).orElse(null));
+        when(underlyingQuotes.fresh(any(),anyInt(),anyString(),any())).thenAnswer(c->ThreeCandleEntryGuard.fresh(c.getArgument(0),c.getArgument(1),c.getArgument(2),c.getArgument(3)));
         when(support.executeTriggeredTrade(any())).thenReturn(TriggerTradeRequestEntity.builder().id(99L).status(TriggeredTradeStatus.EXECUTED).build());
     }
     QuoteCacheService.QuoteSnapshot book(double quantity) {
@@ -177,4 +181,32 @@ class ThreeCandleInstrumentStrategyTest {
         assertEquals("waiting",result.getStatus());assertTrue(result.getMessage().contains("entry session; candleSource=SHOONYA_TPS"));
         verifyNoInteractions(commodity,equity,execution,support);
     }
+    @Test void sensexStrategyUsesTrustedUnderlyingBridgeAndDedicatedOptionBook() {
+        var at=day.atTime(9,31);var timestamp=at.atZone(NiftyThreeCandleRules.IST).toInstant();
+        ReflectionTestUtils.setField(strategy,"clock",Clock.fixed(timestamp,NiftyThreeCandleRules.IST));
+        request.setExchange("BC");request.setSymbol("SENSEX");request.setSource(NiftyThreeCandleRules.GENERIC_SOURCE);request.setLots(1);
+        var spot=ScriptMasterEntity.builder().scripCode(999901).exchange("BC").tradingSymbol("SENSEX").build();
+        var opt=ScriptMasterEntity.builder().scripCode(20).exchange("BF").tradingSymbol("SENSEX").instrumentType("OI").optionType("CE")
+                .expiry("03/12/2026").strikePrice(84000d).lotSize(20).build();
+        var selected=new StrategyInstrumentResolver.Instrument("BC","SENSEX",spot,List.of(opt),LocalDate.of(2026,12,3),LocalTime.of(9,15),LocalTime.of(15,30),LocalTime.of(15,20));
+        when(resolver.resolve("BC","SENSEX",day)).thenReturn(selected);when(calendar.isTradingDay(day)).thenReturn(true);
+        var candles=new ArrayList<StrategyCandle>();
+        for(int d=3;d>0;d--)for(int j=0;j<75;j++)candles.add(new StrategyCandle(day.minusDays(d),LocalTime.of(9,15).plusMinutes(5L*j),84000,84001,83999,84000,null));
+        for(int j=0;j<3;j++)candles.add(new StrategyCandle(day,LocalTime.of(9,15).plusMinutes(5L*j),84000+j,84002+j,83999+j,84001+j,null));
+        when(equity.candles(spot,at)).thenReturn(candles);
+        var signal=NiftyThreeCandleRules.check(candles,at,selected.open(),selected.entryCutoff(),selected.breakoutIncrement()).signal();assertNotNull(signal);
+        var verified=QuoteCacheService.QuoteSnapshot.builder().scripCode(999901).ltpSource("SHOONYA").ltpExchange("BC")
+                .ltpProviderIdentity("1:SENSEX").lastTradedPrice(signal.trigger()).lastLtpAt(timestamp).build();
+        when(underlyingQuotes.current(999901,"BC")).thenReturn(verified);
+        when(underlyingQuotes.fresh(verified,999901,"BC",timestamp)).thenReturn(true);
+        var depth=QuoteCacheService.QuoteSnapshot.builder().scripCode(20).bestBid(99d).bestAsk(100d).askQuantity(20d)
+                .lastBookAt(timestamp).bookSource("SHAREKHAN_WS").bookExchange("BF").bookProviderIdentity("scrip:20").coherentBook(true).build();
+        doReturn(Optional.of(depth)).when(quotes).getSharekhanSnapshot(20);
+        var result=strategy.apply(request,at);assertEquals("triggered",result.getStatus(),result.getMessage());
+        assertEquals(999901,result.getTriggerRequest().getSpotScripCode());assertEquals("BF",result.getTriggerRequest().getExchange());
+        assertEquals(signal.trigger(),result.getTriggerRequest().getEntryPrice());
+        verify(quotes,never()).getSnapshot(999901);verify(quotes).getSharekhanSnapshot(20);
+        verify(support).executeTriggeredTrade(result.getTriggerRequest());
+    }
+
 }

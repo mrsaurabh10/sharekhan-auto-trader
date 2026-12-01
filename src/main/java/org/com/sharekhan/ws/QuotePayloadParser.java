@@ -64,7 +64,8 @@ final class QuotePayloadParser {
                 case "BF", "BFO" -> "BF";
                 case "NC", "NSE" -> "NC";
                 case "BC", "BSE" -> "BC";
-                default -> text.matches("(NF|BF|NC|BC)[0-9]+") ? text.substring(0, 2) : null;
+                case "MX", "MCX" -> "MX";
+                default -> text.matches("(NF|BF|NC|BC|MX)[0-9]+") ? text.substring(0, 2) : null;
             };
             if (candidate == null) continue;
             if (result != null && !result.equals(candidate)) return null;

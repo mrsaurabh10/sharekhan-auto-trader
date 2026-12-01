@@ -16,16 +16,19 @@ import static org.mockito.Mockito.*;
 class TradeExecutionServiceThreeCandleTest {
     @Test void entryPlacementAndRepricingRejectExpiredSignalsAndChangedAtmContracts() {
         var service=mock(TradeExecutionService.class,CALLS_REAL_METHODS);var quotes=mock(QuoteCacheService.class);
-        var resolver=mock(StrategyInstrumentResolver.class);var broker=mock(BrokerService.class);
+        var resolver=mock(StrategyInstrumentResolver.class);var underlyingQuotes=mock(ThreeCandleQuotes.class);var broker=mock(BrokerService.class);
         var now=LocalDateTime.of(2026,11,30,19,1);var instant=now.atZone(NiftyThreeCandleRules.IST).toInstant();
         ReflectionTestUtils.setField(service,"entryClock",Clock.fixed(instant,NiftyThreeCandleRules.IST));
-        ReflectionTestUtils.setField(service,"quoteCacheService",quotes);ReflectionTestUtils.setField(service,"threeCandleInstruments",resolver);
+        ReflectionTestUtils.setField(service,"quoteCacheService",quotes);ReflectionTestUtils.setField(service,"threeCandleInstruments",resolver);ReflectionTestUtils.setField(service,"threeCandleQuotes",underlyingQuotes);
         var future=ScriptMasterEntity.builder().scripCode(1).build();
         var option=ScriptMasterEntity.builder().scripCode(2).optionType("CE").expiry("24/12/2026").strikePrice(300d).lotSize(1250).tickSize(.1).build();
         var selected=new StrategyInstrumentResolver.Instrument("MX","NATURALGAS",future,List.of(option),LocalDate.of(2026,12,24),LocalTime.of(9,0),LocalTime.of(23,0),LocalTime.of(23,20));
         when(resolver.resolve("MX","NATURALGAS",now.toLocalDate())).thenReturn(selected);
         when(quotes.getSnapshot(1)).thenReturn(Optional.of(QuoteCacheService.QuoteSnapshot.builder().scripCode(1).lastTradedPrice(300.2)
                 .lastLtpAt(instant).ltpSource("SHAREKHAN_WS").ltpExchange("MX").ltpProviderIdentity("scrip:1").build()));
+        when(underlyingQuotes.current(1,"MX")).thenAnswer(c->quotes.getSnapshot(1).orElse(null));
+        when(underlyingQuotes.cached(1,"MX")).thenAnswer(c->quotes.getSnapshot(1).orElse(null));
+        when(underlyingQuotes.fresh(any(),anyInt(),anyString(),any())).thenAnswer(c->ThreeCandleEntryGuard.fresh(c.getArgument(0),c.getArgument(1),c.getArgument(2),c.getArgument(3)));
         var trade=TriggeredTradeSetupEntity.builder().source(NiftyThreeCandleRules.COMMODITY_SOURCE).symbol("NATURALGAS").exchange("MX")
                 .scripCode(2).spotScripCode(1).optionType("CE").expiry("24/12/2026").strikePrice(300d).stopLoss(298d).target1(303d)
                 .strategyDecision("THREE_CANDLE_V1|MX|1|2026-11-30T19:00|CE|300.1|298.0").build();

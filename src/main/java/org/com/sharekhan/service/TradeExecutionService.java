@@ -3013,24 +3013,32 @@ public class TradeExecutionService {
     @org.springframework.context.annotation.Lazy
     private org.com.sharekhan.strategy.instrument.StrategyInstrumentResolver threeCandleInstruments;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private org.com.sharekhan.strategy.instrument.ThreeCandleQuotes threeCandleQuotes;
+    private String threeCandleUnderlyingExchange(TriggeredTradeSetupEntity trade) {
+        return switch(Objects.toString(trade.getExchange(),"")){case "MX"->"MX";case "BF"->"BC";case "NF"->"NC";default->"";};
+    }
     private boolean validThreeCandleEntry(TriggeredTradeSetupEntity trade) {
-        var quote=trade.getSpotScripCode()==null?null:quoteCacheService.getSnapshot(trade.getSpotScripCode()).orElse(null);
+        if(trade.getSpotScripCode()==null||threeCandleQuotes==null||threeCandleInstruments==null)return false;
+        String exchange=threeCandleUnderlyingExchange(trade);
+        var quote=threeCandleQuotes.current(trade.getSpotScripCode(),exchange);
         var now=LocalDateTime.now(entryClock);
-        if(!org.com.sharekhan.strategy.instrument.ThreeCandleEntryGuard.valid(trade,quote,now)||threeCandleInstruments==null)return false;
+        if(!org.com.sharekhan.strategy.instrument.ThreeCandleEntryGuard.valid(trade,quote,now,threeCandleQuotes::fresh))return false;
         try {
-            String exchange=switch(trade.getExchange()){case "MX"->"MX";case "BF"->"BC";case "NF"->"NC";default->"";};
             var instrument=threeCandleInstruments.resolve(exchange,trade.getSymbol(),now.toLocalDate());
             var option=instrument.atm(trade.getOptionType(),quote.getLastTradedPrice());
             return Objects.equals(instrument.underlying().getScripCode(),trade.getSpotScripCode())
                     &&Objects.equals(option.getScripCode(),trade.getScripCode())&&Objects.equals(option.getExpiry(),trade.getExpiry())
-                    &&Objects.equals(option.getStrikePrice(),trade.getStrikePrice());
+                    &&Objects.equals(option.getStrikePrice(),trade.getStrikePrice())
+                    &&org.com.sharekhan.strategy.instrument.ThreeCandleEntryGuard.valid(trade,quote,LocalDateTime.now(entryClock),threeCandleQuotes::fresh);
         }catch(RuntimeException unavailable){return false;}
     }
 
     private FnoMoverEntryRiskPolicy.Check checkFnoEntryRisk(TriggeredTradeSetupEntity trade) {
         if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource())) {
-            var quote=trade.getSpotScripCode()==null?null:quoteCacheService.getSnapshot(trade.getSpotScripCode()).orElse(null);
             boolean valid=validThreeCandleEntry(trade);
+            var quote=trade.getSpotScripCode()==null||threeCandleQuotes==null?null:threeCandleQuotes.cached(trade.getSpotScripCode(),threeCandleUnderlyingExchange(trade));
             return new FnoMoverEntryRiskPolicy.Check(true,valid,valid?null:"THREE_CANDLE_SIGNAL_EXPIRED_OR_INVALID",quote==null?null:quote.getLastTradedPrice(),null);
         }
         if (!FnoMoverEntryRiskPolicy.owns(trade))

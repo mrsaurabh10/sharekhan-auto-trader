@@ -26,6 +26,7 @@ public class ThreeCandleInstrumentStrategy {
     private final NaturalGasDataPolicy commodityDataPolicy;
     private final NiftyThreeCandleMarketData equityData;
     private final QuoteCacheService quotes;
+    private final ThreeCandleQuotes underlyingQuotes;
     private final TradeExecutionService execution;
     private final StrategySupport support;
     private final NseMarketCalendar calendar;
@@ -77,11 +78,11 @@ public class ThreeCandleInstrumentStrategy {
         if(prior.stream().anyMatch(t->t.getEntryAt()!=null&&!t.getEntryAt().isAfter(signal.end())
                 &&t.getExitedAt()!=null&&!t.getExitedAt().isBefore(signal.end())))
             return waiting(request,"This pattern completed while the previous position was open");
-        var quote=quotes.getSnapshot(underlying.getScripCode()).orElse(null);
+        var quote=underlyingQuotes.current(underlying.getScripCode(),instrument.exchange());
         var observed=clock.instant();
         if(!signal.inWindow(LocalDateTime.ofInstant(observed,NiftyThreeCandleRules.IST),instrument.entryCutoff()))
             return waiting(request,"The fourth-candle entry window has expired");
-        if(!ThreeCandleEntryGuard.fresh(quote,underlying.getScripCode(),instrument.exchange(),observed))
+        if(!underlyingQuotes.fresh(quote,underlying.getScripCode(),instrument.exchange(),observed))
             return waiting(request,"Waiting for a fresh exact underlying quote");
         double entry=quote.getLastTradedPrice();
         var option=instrument.atm(signal.side(),entry);
@@ -95,10 +96,10 @@ public class ThreeCandleInstrumentStrategy {
         trigger.setStrategyDecision(ThreeCandleEntryGuard.decision(instrument,signal));
         execution.warmUpOptionLtp(trigger,"Three Candles exact ATM option");
         if(!signal.crossed(entry)||(signal.pe()?entry>=signal.stop():entry<=signal.stop()))return waiting(request,"Waiting for the fourth-candle breakout");
-        var book=quotes.getSnapshot(option.getScripCode()).orElse(null);
+        var book=quotes.getSharekhanSnapshot(option.getScripCode()).orElse(null);
         var at=clock.instant();
         if(!signal.inWindow(LocalDateTime.ofInstant(at,NiftyThreeCandleRules.IST),instrument.entryCutoff())
-                ||!ThreeCandleEntryGuard.fresh(quote,underlying.getScripCode(),instrument.exchange(),at)
+                ||!underlyingQuotes.fresh(quote,underlying.getScripCode(),instrument.exchange(),at)
                 ||!ThreeCandleEntryGuard.book(book,option.getScripCode(),option.getExchange(),at,Math.multiplyExact((long)option.getLotSize(),request.getLots())))
             return waiting(request,"Waiting for fresh exact underlying and option quotes with the full entry quantity");
         var trade=support.executeTriggeredTrade(trigger);
@@ -147,7 +148,7 @@ public class ThreeCandleInstrumentStrategy {
             if(NiftyThreeCandleRules.GENERIC_SOURCE.equals(source))all.addAll(trades.findBySource(NiftyThreeCandleRules.SOURCE));
             for(var open:all) {
                 if(!NiftyThreeCandleRules.genericSource(open.getSource())||open.getStatus()==null||FLAT.contains(open.getStatus())||open.getActualEntryPrice()==null||open.getQuantity()==null)continue;
-                var book=quotes.getSnapshot(open.getScripCode()).orElse(null);
+                var book=quotes.getSharekhanSnapshot(open.getScripCode()).orElse(null);
                 if(!ThreeCandleEntryGuard.book(book,open.getScripCode(),open.getExchange(),at,0))continue;
                 var prior=all.stream().filter(t->!Objects.equals(t.getId(),open.getId())&&Objects.equals(t.getAppUserId(),open.getAppUserId())
                         &&Objects.equals(t.getBrokerCredentialsId(),open.getBrokerCredentialsId())&&Objects.equals(t.getSymbol(),open.getSymbol())

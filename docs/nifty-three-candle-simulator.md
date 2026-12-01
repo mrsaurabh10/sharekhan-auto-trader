@@ -297,3 +297,26 @@ subscription before resizing it. New lot counts apply to future entries; open
 positions retain their filled quantity and ₹3,000-per-filled-lot loss threshold.
 The combined daily CE/PE ledger and daily loss latch survive resizing and restarts.
 Older saved ₹5,000 controls are normalized to ₹3,000 per lot on evaluation.
+
+
+### Shared underlying quote verification
+
+Explicit exchange/symbol Three Candles uses `ThreeCandleQuotes` for both signal
+evaluation and normal execution admission/repricing. NC/BC references use the
+existing `SpotQuoteService`: dedicated Sharekhan WS first, then an identity- and
+timestamp-verified Shoonya or read-only MStock observation. A source label alone
+does not authorize a fallback; it must be the exact observation issued by that
+service and still satisfy its five-second provider/receipt freshness checks.
+Provider provenance is retained. Signal windows, exact underlying/ATM identity,
+bracket checks and risk limits remain enforced at admission and repricing.
+
+MCX references and all selected option books use the dedicated Sharekhan cache
+lane, preventing another provider's cache update from hiding a valid WS snapshot.
+The WS parser preserves provider-declared MX/MCX exchange fields and MX-prefixed
+tokens; numeric tokens alone never imply an exchange, and conflicting fields
+remain rejected. Full entry quantity, coherent book and freshness checks still apply.
+
+Administrator-only GET `/api/strategies/underlying-quote?scripCode=999901&exchange=BC`
+(or MX/578249 for the currently listed Natural Gas future) probes the same trusted
+underlying path. It can retrieve market data but never evaluates a strategy or
+submits an order. Resolve codes from the instrument master as contracts expire.
