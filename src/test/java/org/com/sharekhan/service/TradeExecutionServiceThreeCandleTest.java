@@ -49,4 +49,14 @@ class TradeExecutionServiceThreeCandleTest {
         assertEquals("THREE_CANDLE_SIGNAL_EXPIRED_OR_INVALID",check.reason());
         verifyNoInteractions(broker);
     }
+    @Test void fixedUnderlyingTargetsNeverApplyAnEquityPremiumFloorDuringExitOrChase() {
+        var service=mock(TradeExecutionService.class,CALLS_REAL_METHODS);
+        for(String source:List.of(NiftyThreeCandleRules.GENERIC_SOURCE,NiftyThreeCandleRules.COMMODITY_SOURCE)) {
+            var t=TriggeredTradeSetupEntity.builder().source(source).actualEntryPrice(21.9).quantity(1250L).lots(1)
+                    .optionType("CE").exchange("MX").useSpotForTarget(true).exitReason("TARGET_HIT").build();
+            Double price=ReflectionTestUtils.invokeMethod(service,"applySpotTargetExitFloor",t,21.8,"TARGET_HIT");assertEquals(21.8,price);
+            price=ReflectionTestUtils.invokeMethod(service,"applySpotTargetExitFloor",t,21.8,"EXIT_CHASE");assertEquals(21.8,price);
+        }
+    }
+
 }

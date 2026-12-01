@@ -1727,15 +1727,19 @@ public class PriceTriggerService {
     }
 
     private double spotLevelTolerance(TriggeredTradeSetupEntity trade) {
-        return trade.getExecutionSettings()!=null && Boolean.TRUE.equals(trade.getExecutionSettings().getSpotStopOnTouch()) ? 1e-8 : 0d;
+        return org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource())
+                ||trade.getExecutionSettings()!=null && Boolean.TRUE.equals(trade.getExecutionSettings().getSpotStopOnTouch()) ? 1e-8 : 0d;
     }
 
     private Double spotStopReference(TriggeredTradeSetupEntity trade,Double spot) {
-        return trade.getExecutionSettings()!=null && Boolean.TRUE.equals(trade.getExecutionSettings().getSpotStopOnTouch())
+        return org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource())
+                ||trade.getExecutionSettings()!=null && Boolean.TRUE.equals(trade.getExecutionSettings().getSpotStopOnTouch())
                 ? spot : resolveSpotStopClose(trade);
     }
 
     private boolean canExitSpotTargetAtCurrentOptionPrice(TriggeredTradeSetupEntity trade, double tradedLtp) {
+        // Fixed C3/1R underlying levels define this strategy's exit; an equity fee floor is not an additional signal.
+        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource()))return true;
         if (trade.getExecutionSettings()!=null && Boolean.FALSE.equals(trade.getExecutionSettings().getRequireProfitableSpotTarget())) return true;
         if (!usesSpotForTarget(trade)) {
             return true;

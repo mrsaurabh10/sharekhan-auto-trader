@@ -88,6 +88,30 @@ class PriceTriggerServiceTest {
         service.handleTradeWithLock(603L,190d,23020d);
         verify(triggeredRepo).claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","TARGET_HIT");
     }
+    @Test void genericNgThreeCandlesTargetClosesDespiteUnsupportedEquityFeeFloor() {
+        var t=normalSpotRequest();t.setExecutionSettings(null);t.setSource(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.COMMODITY_SOURCE);
+        t.setExchange("MX");t.setActualEntryPrice(21.9);t.setEntryPrice(319.8);t.setStopLoss(319.1);t.setTarget1(320.5);t.setQuantity(1250L);
+        org.junit.jupiter.api.Assertions.assertNull(TradeCostCalculator.minimumProfitableExitPrice(t,.05));
+        when(tradeExecutionService.hasUsableTradedExitPrice(t,22.4)).thenReturn(true);
+        when(triggeredRepo.claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","TARGET_HIT")).thenAnswer(inv->{t.setStatus(TriggeredTradeStatus.EXIT_TRIGGERED);t.setExitReason("TARGET_HIT");return 1;});
+        service.handleTradeWithLock(603L,22.4,320.5);
+        verify(triggeredRepo).claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","TARGET_HIT");
+        verify(tradeExecutionService).squareOff(t,22.4,"TARGET_HIT");
+    }
+    @Test void genericEquityThreeCandlesPeTargetDoesNotWaitForPremiumProfit() {
+        var t=normalSpotRequest();t.setExecutionSettings(null);t.setSource(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.GENERIC_SOURCE);
+        t.setOptionType("PE");t.setStopLoss(23040d);t.setTarget1(23000d);
+        when(triggeredRepo.claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","TARGET_HIT")).thenAnswer(inv->{t.setStatus(TriggeredTradeStatus.EXIT_TRIGGERED);t.setExitReason("TARGET_HIT");return 1;});
+        service.handleTradeWithLock(603L,190d,23000d);
+        verify(tradeExecutionService).squareOff(t,190d,"TARGET_HIT");
+    }
+    @Test void genericThreeCandlesStopClosesOnTouchWithoutCandleLookup() {
+        var t=normalSpotRequest();t.setExecutionSettings(null);t.setSource(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.GENERIC_SOURCE);
+        when(triggeredRepo.claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","STOP_LOSS_HIT")).thenAnswer(inv->{t.setStatus(TriggeredTradeStatus.EXIT_TRIGGERED);t.setExitReason("STOP_LOSS_HIT");return 1;});
+        service.handleTradeWithLock(603L,190d,22980d);
+        verify(tradeExecutionService).squareOff(t,190d,"STOP_LOSS_HIT");
+        org.mockito.Mockito.verifyNoInteractions(intradayCandleService);
+    }
     private TriggeredTradeSetupEntity normalSpotRequest() {
         var settings=new org.com.sharekhan.execution.TradeExecutionSettings();settings.setSpotStopOnTouch(true);settings.setRequireProfitableSpotTarget(false);
         var t=TriggeredTradeSetupEntity.builder().id(603L).source(org.com.sharekhan.strategy.adxdmi.AdxDmiRules.PREMIUM_SOURCE)

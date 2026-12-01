@@ -82,10 +82,21 @@ public class NiftyThreeCandleFeedLifecycle {
             } catch(RuntimeException missing) {
                 unavailable.add(owner);log.warn("Three Candles trade {} feed awaiting underlying metadata",position.getId());
             }
+            if(NiftyThreeCandleRules.genericSource(position.getSource())) {
+                String optionOwner="NIFTY_3C_OPTION_TRADE:"+position.getId();
+                try {
+                    var option=position.getScripCode()==null?null:scripts.findByScripCode(position.getScripCode());
+                    if(option==null||!Set.of("NF","BF","MX").contains(Objects.toString(option.getExchange(),""))
+                            ||!Objects.equals(option.getExchange(),position.getExchange())
+                            ||!Set.of("CE","PE").contains(Objects.toString(option.getOptionType(),"")))
+                        throw new IllegalStateException("Open Three Candles option identity unavailable");
+                    desired.put(optionOwner,option.getExchange()+option.getScripCode());
+                }catch(RuntimeException missing){unavailable.add(optionOwner);log.warn("Three Candles trade {} feed awaiting option metadata",position.getId());}
+            }
         }
         // Acquire first: pausing a subscription must not interrupt its open position's feed.
         for(var entry:desired.entrySet()){
-            boolean full=entry.getValue().startsWith("MX"); // MCX publishes futures prices through its full feed.
+            boolean full=entry.getValue().startsWith("MX")||entry.getKey().startsWith("NIFTY_3C_OPTION_TRADE:"); // MCX publishes futures prices through its full feed.
             boolean retained=full?feeds.retainFullFeed(entry.getKey(),entry.getValue()):feeds.retainLtpFeed(entry.getKey(),entry.getValue());
             if(!retained)throw new IllegalStateException("Unable to retain Three Candles feed demand");
             if(full){heldFull.add(entry.getKey());if(held.remove(entry.getKey()))feeds.releaseLtpFeed(entry.getKey());}

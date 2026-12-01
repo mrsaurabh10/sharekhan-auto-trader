@@ -42,4 +42,20 @@ class ThreeCandleFeedSelectionTest {
         position.setStatus(TriggeredTradeStatus.EXITED_SUCCESS);lifecycle.reconcile();assertFalse(feeds.getActiveScripKeys().contains("MX100"));
         verifyNoInteractions(support);
     }
+    @Test void openGenericPositionRestoresExactOptionBookThroughPauseReconnectAndReleasesOnClose() {
+        var subs=mock(StrategySubscriptionRepository.class);var trades=mock(TriggeredTradeSetupRepository.class);
+        var scripts=mock(ScriptMasterRepository.class);var connector=new NiftyThreeCandleFeedLifecycleTest.TestConnector();
+        var feeds=new WebSocketSubscriptionHelper(connector);var lifecycle=new NiftyThreeCandleFeedLifecycle(subs,trades,mock(StrategySupport.class),scripts,feeds);
+        ReflectionTestUtils.setField(lifecycle,"commodityData",mock(NaturalGasMarketData.class));
+        var future=ScriptMasterEntity.builder().scripCode(578249).exchange("MX").build();
+        var option=ScriptMasterEntity.builder().scripCode(586597).exchange("MX").optionType("CE").build();
+        var position=TriggeredTradeSetupEntity.builder().id(11953L).source(NiftyThreeCandleRules.COMMODITY_SOURCE)
+                .scripCode(586597).spotScripCode(578249).exchange("MX").status(TriggeredTradeStatus.EXECUTED).build();
+        when(trades.findBySource(NiftyThreeCandleRules.COMMODITY_SOURCE)).thenReturn(List.of(position));
+        when(scripts.findByScripCode(578249)).thenReturn(future);when(scripts.findByScripCode(586597)).thenReturn(option);
+        lifecycle.reconcile();assertTrue(feeds.getActiveScripKeys().containsAll(Set.of("MX578249","MX586597")));
+        assertEquals(2,connector.frames.size());feeds.connectionLost();feeds.restoreOwnedLtpFeeds();assertEquals(4,connector.frames.size());
+        position.setStatus(TriggeredTradeStatus.EXITED_SUCCESS);lifecycle.reconcile();assertTrue(feeds.getActiveScripKeys().isEmpty());
+    }
+
 }

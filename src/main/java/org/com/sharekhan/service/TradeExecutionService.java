@@ -4534,6 +4534,7 @@ public class TradeExecutionService {
     }
 
     private double applySpotTargetExitFloor(TriggeredTradeSetupEntity trade, double candidatePrice, String exitReason) {
+        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource()))return candidatePrice;
         if (trade.getExecutionSettings()!=null && Boolean.FALSE.equals(trade.getExecutionSettings().getRequireProfitableSpotTarget())) return candidatePrice;
         boolean targetExit = "TARGET_HIT".equalsIgnoreCase(exitReason)
                 || ("EXIT_CHASE".equalsIgnoreCase(exitReason) && "TARGET_HIT".equalsIgnoreCase(trade.getExitReason()));
@@ -5223,7 +5224,8 @@ public class TradeExecutionService {
     }
 
     private void refreshAtrLevelsAtConfirmedEntry(TriggeredTradeSetupEntity trade) {
-        if (stockAtrTradeService == null || trade == null || trade.getSpotScripCode() == null) {
+        if (stockAtrTradeService == null || trade == null || trade.getSpotScripCode() == null
+                ||org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource())) {
             return;
         }
         Double spotLtp = fetchLtpViaMStockFallback(trade.getSpotScripCode(), "ATR_ENTRY_LEVEL_REFRESH");

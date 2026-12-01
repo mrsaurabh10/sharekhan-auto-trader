@@ -361,3 +361,17 @@ MCX futures reference ownership also uses named full-feed demand, restored on
 reconnect; equity/index references retain LTP-only demand. Post-restart live
 diagnosis observed MX LTP-only subscription sent/connected but no ticks, so
 underlying readiness must be proved from actual received full-feed snapshots.
+
+
+### Fixed underlying exits in the shared execution workflow
+
+Explicit exchange/symbol Three Candles positions close on the fixed C3 underlying
+stop or1R underlying target touch. Both generic sources use the normal atomic
+exit claim, dispatcher, broker adapter, fill confirmation and recovery/chase.
+They do not add a net-profitable equity-option premium floor or a candle-close
+confirmation to these fixed levels, and post-fill ATR refresh does not alter them.
+Other strategies retain their existing profitability/candle-close policies.
+This source-based policy also covers existing open Three Candles positions without
+rewriting settings or historical prices. Exact traded-option price checks remain;
+underlying prices never become option fills. MCX fee estimation remains excluded
+from the equity fee model rather than inventing a tariff to unblock exits.
