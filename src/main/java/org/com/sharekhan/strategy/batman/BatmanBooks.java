@@ -72,7 +72,7 @@ public class BatmanBooks {
             issued.put(code,new Issued(now,null,null));
             var exact=shoonya.getExactQuote(script).orElse(null);
             if(exact!=null){
-                var q=exact.quote();now=Instant.now();String expected="NF".equals(exchange)?"NFO":"BF".equals(exchange)?"BFO":"";
+                var q=exact.quote();now=Instant.now();String expected="NC".equals(exchange)?"NSE":"NF".equals(exchange)?"NFO":"BF".equals(exchange)?"BFO":"";
                 if(q!=null&&q.hasConfirmedIdentity()&&expected.equals(exact.exchange())&&(exact.providerUpdatedAt()==null||!exact.providerUpdatedAt().isAfter(now))&&recent(exact.providerSnapshotAt(),now)&&recent(exact.receivedAt(),now)){
                     var snapshot=QuoteCacheService.QuoteSnapshot.builder().scripCode(code).bookSource("SHOONYA").bookExchange(exchange)
                             .bookProviderIdentity(q.returnedToken()+":"+q.returnedTradingSymbol()).coherentBook(true)

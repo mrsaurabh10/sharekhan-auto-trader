@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import java.util.*;
 import org.com.sharekhan.dto.TriggerRequest;
 import org.com.sharekhan.entity.*;
+import org.com.sharekhan.enums.TriggeredTradeStatus;
 import org.com.sharekhan.onboarding.UserTradingAccess;
 import org.com.sharekhan.repository.*;
 import org.com.sharekhan.service.*;
@@ -141,6 +142,19 @@ class CoveredCallServiceTest {
   }
 
   @Test
+  void knownPrePlacementFailureReportsNoOrderAndDoesNotRetry() {
+    doThrow(
+            new org.com.sharekhan.exception.EntryNotReadyException(
+                "Waiting for a fresh exact-contract book; no order submitted"))
+        .when(execution)
+        .executeTriggeredTrade(any());
+    assertThatThrownBy(() -> service.submit(order("11111111-1111-1111"), false))
+        .hasMessageContaining("no order submitted");
+    service.submit(order("11111111-1111-1111"), false);
+    verify(execution, times(1)).executeTriggeredTrade(any());
+  }
+
+  @Test
   void missingSharesCanBeBoughtButDoNotPermitCallSale() {
     when(holdings.load(broker)).thenReturn(List.of());
     var buy = new CoveredCallService.Order(2L, 11, 22, 1, 350, 1200d, "11111111-1111-1111");
@@ -188,6 +202,28 @@ class CoveredCallServiceTest {
                     true))
         .hasMessageContaining("missing shares");
     verifyNoInteractions(execution);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void rejectedRequestHistoryIncludesTheReasonAndMessage() {
+    var position = service.submit(order("11111111-1111-1111"), false);
+    position.setReleased(true);
+    when(requests.findBySource(CoveredCallRules.PREFIX + position.getId()))
+        .thenReturn(
+            List.of(
+                TriggerTradeRequestEntity.builder()
+                    .id(9L)
+                    .status(TriggeredTradeStatus.REJECTED)
+                    .reason("ENTRY_NOT_READY_NO_ORDER")
+                    .comment("Waiting for a fresh exact-contract book; no order submitted")
+                    .build()));
+    var rows = service.positionViews(2L);
+    var history = (List<Map<String, Object>>) rows.getFirst().get("requests");
+    assertThat(history.getFirst())
+        .containsEntry("reason", "ENTRY_NOT_READY_NO_ORDER")
+        .containsEntry("message", "Waiting for a fresh exact-contract book; no order submitted");
+    verify(execution, times(1)).executeTriggeredTrade(any());
   }
 
   @Test

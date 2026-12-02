@@ -59,5 +59,25 @@ class BatmanBooksTest {
             new ShoonyaQuoteService.LiveQuote("OPTION","1","OPTION","1",100d,99d,100d,130d,130d),"NFO",Instant.now(),Instant.now(),Instant.now().minusSeconds(6))));
         assertThat(books.book(1,"NF",false,130)).isNull();
     }
+    @Test void cashBuyUsesExactNseFallbackWhenStreamingBookIsMissing(){
+        script.setExchange("NC");
+        when(shoonya.getExactQuote(script)).thenReturn(Optional.of(new ShoonyaQuoteService.ExactQuote(
+            new ShoonyaQuoteService.LiveQuote("POLICYBZR-EQ","6656","POLICYBZR-EQ","6656",1182d,1181.95,1182d,500d,350d),"NSE",Instant.now(),Instant.now())));
+        var q=books.book(1,"NC",true,350);
+        assertThat(q).isNotNull();assertThat(q.getBookExchange()).isEqualTo("NC");assertThat(q.getBestAsk()).isEqualTo(1182d);
+    }
+    @Test void cashFallbackStillRejectsWrongExchangeStaleBookAndInsufficientAskDepth(){
+        script.setExchange("NC");
+        for(var exchange:List.of("NFO","NSE")){
+            var snapshot="NSE".equals(exchange)?Instant.now().minusSeconds(6):Instant.now();
+            when(shoonya.getExactQuote(script)).thenReturn(Optional.of(new ShoonyaQuoteService.ExactQuote(
+                new ShoonyaQuoteService.LiveQuote("POLICYBZR-EQ","6656","POLICYBZR-EQ","6656",1182d,1181.95,1182d,500d,350d),exchange,Instant.now(),snapshot)));
+            var freshBooks=new BatmanBooks(cache,scripts,shoonya,feeds,mstock);
+            assertThat(freshBooks.book(1,"NC",true,350)).isNull();freshBooks.close();
+        }
+        when(shoonya.getExactQuote(script)).thenReturn(Optional.of(new ShoonyaQuoteService.ExactQuote(
+            new ShoonyaQuoteService.LiveQuote("POLICYBZR-EQ","6656","POLICYBZR-EQ","6656",1182d,1181.95,1182d,500d,349d),"NSE",Instant.now(),Instant.now())));
+        assertThat(books.book(1,"NC",true,350)).isNull();
+    }
     @Test void neverAcceptsLtpOnlyOrNanQuantity(){assertThat(BatmanBooks.usable(q("SHAREKHAN_WS",Double.NaN,Instant.now()),Instant.now(),true,65)).isFalse();}
 }

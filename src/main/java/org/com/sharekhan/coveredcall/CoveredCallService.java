@@ -309,6 +309,10 @@ public class CoveredCallService {
           CoveredCallRules.authorized(r.getSource(), () -> execution.executeTriggeredTrade(r));
       p.setRequestId(saved.getId());
       positions.save(p);
+    } catch (org.com.sharekhan.exception.EntryNotReadyException ex) {
+      throw new ResponseStatusException(
+          CONFLICT,
+          ex.getMessage() + ". Refresh and check coverage and prices before a new review.");
     } catch (RuntimeException ex) {
       throw new ResponseStatusException(
           CONFLICT,
@@ -339,7 +343,17 @@ public class CoveredCallService {
       var ts = rs.stream().flatMap(r -> trades.findByTriggerRequestId(r.getId()).stream()).toList();
       row.put(
           "requests",
-          rs.stream().map(r -> Map.of("id", r.getId(), "status", r.getStatus().name())).toList());
+          rs.stream()
+              .map(
+                  r -> {
+                    var request = new LinkedHashMap<String, Object>();
+                    request.put("id", r.getId());
+                    request.put("status", r.getStatus().name());
+                    request.put("reason", r.getReason());
+                    request.put("message", r.getComment());
+                    return request;
+                  })
+              .toList());
       row.put(
           "trades",
           ts.stream()
