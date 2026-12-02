@@ -77,3 +77,11 @@ withheld. The close review also shows both LTP references. Read failures retain 
 previously verified price without advancing its timestamp. Provider polling is
 throttled to once per 30 seconds per contract outside the quote session; page
 refresh checks continue automatically. No credential refresh or order is triggered.
+
+Verified LTP and its original timestamp are also saved in
+`covered_call_last_quote`, keyed by the full exact instrument identity. Restored
+prices are reference-only even if recently saved; no bid/ask or execution
+freshness is restored. This survives application restarts and expired market-data
+sessions. A restart cannot recover prices that were never saved: reconnect the
+market-data session once to obtain a missing quote. The page never automatically
+logs in, refreshes credentials or substitutes a trade fill for LTP.

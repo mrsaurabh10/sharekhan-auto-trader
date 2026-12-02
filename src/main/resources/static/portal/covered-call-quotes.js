@@ -15,8 +15,8 @@
     const stock = s?.stock, call = s?.call;
     $('ccStockLtp').textContent = money(stock?.ltp);
     $('ccOptionLtp').textContent = money(call?.ltp);
-    $('ccStockQuoteAt').textContent = stock?.ltpAt ? `${time(stock.ltpAt)} · ${s.stockMarketClosed ? 'Market closed · last available' : fresh(stock, 'ltp') ? 'Live' : 'Last available / stale'}` : 'Waiting for stock LTP';
-    $('ccOptionQuoteAt').textContent = call?.ltpAt ? `${time(call.ltpAt)} · ${s.callMarketClosed ? 'Market closed · last available' : fresh(call, 'ltp') ? 'Live' : 'Last available / stale'}` : 'Select a call to see its LTP';
+    $('ccStockQuoteAt').textContent = stock?.ltpAt ? `${time(stock.ltpAt)} · ${s.stockMarketClosed ? 'Market closed · last available' : fresh(stock, 'ltp') ? 'Live' : 'Last available / stale'}` : selection().stockCode ? 'No saved stock LTP. Reconnect market data if the session has expired.' : 'Waiting for stock LTP';
+    $('ccOptionQuoteAt').textContent = call?.ltpAt ? `${time(call.ltpAt)} · ${s.callMarketClosed ? 'Market closed · last available' : fresh(call, 'ltp') ? 'Live' : 'Last available / stale'}` : selection().callCode ? 'No saved call LTP. Reconnect market data if the session has expired.' : 'Select a call to see its LTP';
     $('ccLotSize').textContent = s?.lotSize ? `${s.lotSize} shares` : '—';
     $('ccLtpPremiumNote').textContent = call?.ltpAt ? (s.callMarketClosed ? 'Last available LTP × lot size · market closed' : fresh(call, 'ltp') ? 'LTP × contract lot size' : 'Last available LTP × lot size · stale') : 'LTP × contract lot size';
     $('ccLtpPremiumLot').textContent = call?.ltp > 0 && call?.ltpAt && s.lotSize ? money(call.ltp * s.lotSize) : '—';

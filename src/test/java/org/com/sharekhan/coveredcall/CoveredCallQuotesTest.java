@@ -401,4 +401,23 @@ class CoveredCallQuotesTest {
                     q, "NFO", clock.at, clock.at, clock.at.plusSeconds(1))));
     assertThat(service.read(11, 22, 1).call().ltpAt()).isEqualTo(at);
   }
+
+  @Test
+  void coldRestartRestoresPersistedLtpAsReferenceOnlyWhenQuoteSessionIsUnavailable() {
+    when(cache.getSharekhanSnapshot(anyInt())).thenReturn(Optional.empty());
+    var store = mock(CoveredCallQuoteStore.class);
+    var stored = new CoveredCallLastQuote();
+    stored.setLtp(63.55);
+    stored.setLtpAt(clock.at.minusSeconds(1));
+    when(store.read(call)).thenReturn(Optional.of(stored));
+    var restarted = new CoveredCallQuotes(scripts, cache, feeds, shoonya, clock);
+    restarted.setQuoteStore(store);
+    var r = restarted.read(11, 22, 1);
+    assertThat(r.call().ltp()).isEqualTo(63.55);
+    assertThat(r.call().ltpAt()).isEqualTo(stored.getLtpAt());
+    assertThat(r.call().ltpFresh()).isFalse();
+    assertThat(r.call().bookFresh()).isFalse();
+    assertThat(r.premiumAtBidTotal()).isNull();
+    verify(store, never()).remember(any(), anyDouble(), any());
+  }
 }

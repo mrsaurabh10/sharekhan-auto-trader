@@ -22,6 +22,13 @@ public class CoveredCallQuotes {
   private final QuoteCacheService cache;
   private final WebSocketSubscriptionService feeds;
   private final Clock clock;
+  private CoveredCallQuoteStore quoteStore;
+
+  @Autowired
+  void setQuoteStore(CoveredCallQuoteStore quoteStore) {
+    this.quoteStore = quoteStore;
+  }
+
   private final org.com.sharekhan.service.ShoonyaQuoteService shoonya;
 
   private record Key(
@@ -112,8 +119,9 @@ public class CoveredCallQuotes {
     var stockPrice = price(stock, now);
     var callPrice = call == null ? null : price(call, now);
     now = clock.instant();
-    stockPrice = observed(stockPrice, now, quoteSessionOpen(stock, now));
-    if (callPrice != null) callPrice = observed(callPrice, now, quoteSessionOpen(call, now));
+    stockPrice = observed(remember(stock, stockPrice, now), now, quoteSessionOpen(stock, now));
+    if (callPrice != null)
+      callPrice = observed(remember(call, callPrice, now), now, quoteSessionOpen(call, now));
     Integer size = call == null ? null : call.getLotSize();
     Long units = size == null ? null : CoveredCallRules.units(lots, size);
     return new Market(
@@ -131,6 +139,35 @@ public class CoveredCallQuotes {
         now,
         !quoteSessionOpen(stock, now),
         call != null && !quoteSessionOpen(call, now));
+  }
+
+  private Price remember(ScriptMasterEntity script, Price current, Instant now) {
+    if (quoteStore == null) return current;
+    try {
+      if (positive(current.ltp()) && validObservation(current.ltpAt(), now))
+        quoteStore.remember(script, current.ltp(), current.ltpAt());
+      var stored = quoteStore.read(script).orElse(null);
+      if (stored != null
+          && positive(stored.getLtp())
+          && validObservation(stored.getLtpAt(), now)
+          && (!positive(current.ltp())
+              || current.ltpAt() == null
+              || stored.getLtpAt().isAfter(current.ltpAt())))
+        return new Price(
+            script.getScripCode(),
+            stored.getLtp(),
+            stored.getLtpAt(),
+            false,
+            current.bid(),
+            current.ask(),
+            current.bidQuantity(),
+            current.askQuantity(),
+            current.bookAt(),
+            current.bookFresh());
+    } catch (RuntimeException unavailable) {
+      // A cache write conflict or unavailable store must not break a valid provider quote.
+    }
+    return current;
   }
 
   private void watch(ScriptMasterEntity script) {
