@@ -63,7 +63,17 @@ class CoveredCallSecurityTest {
     when(quotes.read(11, null, 1))
         .thenReturn(
             new CoveredCallQuotes.Market(
-                null, null, null, null, null, null, null, false, java.time.Instant.now()));
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                java.time.Instant.now(),
+                false,
+                false));
     mvc.perform(
             get("/api/covered-calls/quotes")
                 .param("stockCode", "11")

@@ -81,7 +81,9 @@ public class CoveredCallQuotes {
       BigDecimal premiumAtBidPerLot,
       BigDecimal premiumAtBidTotal,
       boolean sufficientBidDepth,
-      Instant checkedAt) {}
+      Instant checkedAt,
+      boolean stockMarketClosed,
+      boolean callMarketClosed) {}
 
   public synchronized Market read(int stockCode, Integer callCode, int lots) {
     if (lots < 1 || lots > 1000) throw bad("Choose between 1 and 1000 lots");
@@ -110,8 +112,8 @@ public class CoveredCallQuotes {
     var stockPrice = price(stock, now);
     var callPrice = call == null ? null : price(call, now);
     now = clock.instant();
-    stockPrice = observed(stockPrice, now);
-    if (callPrice != null) callPrice = observed(callPrice, now);
+    stockPrice = observed(stockPrice, now, quoteSessionOpen(stock, now));
+    if (callPrice != null) callPrice = observed(callPrice, now, quoteSessionOpen(call, now));
     Integer size = call == null ? null : call.getLotSize();
     Long units = size == null ? null : CoveredCallRules.units(lots, size);
     return new Market(
@@ -126,7 +128,9 @@ public class CoveredCallQuotes {
             && callPrice.bookFresh()
             && callPrice.bidQuantity() != null
             && callPrice.bidQuantity() >= units,
-        now);
+        now,
+        !quoteSessionOpen(stock, now),
+        call != null && !quoteSessionOpen(call, now));
   }
 
   private void watch(ScriptMasterEntity script) {
@@ -147,7 +151,7 @@ public class CoveredCallQuotes {
     if (primary.ltpFresh() && primary.bookFresh()) return primary;
     var other = fallback(s, now);
     if (other == null) return primary;
-    Price ltp = primary.ltpFresh() ? primary : other.ltpFresh() ? other : primary;
+    Price ltp = primary.ltpFresh() ? primary : other.ltpFresh() ? other : latestLtp(primary, other);
     Price book = primary.bookFresh() ? primary : other.bookFresh() ? other : primary;
     return new Price(
         s.getScripCode(),
@@ -173,14 +177,12 @@ public class CoveredCallQuotes {
             s.getStrikePrice(),
             s.getLotSize());
     var previous = fallback.get(key);
+    int retrySeconds = quoteSessionOpen(s, now) ? 2 : 30;
     if (previous != null
         && !previous.at().isAfter(now)
-        && previous.at().plusSeconds(2).isAfter(now))
-      return previous.price() != null && recent(previous.price().bookAt(), now)
-          ? previous.price()
-          : null;
+        && previous.at().plusSeconds(retrySeconds).isAfter(now)) return previous.price();
     if (fallback.size() >= 256 && !fallback.containsKey(key)) return null;
-    fallback.put(key, new Attempt(now, null));
+    fallback.put(key, new Attempt(now, previous == null ? null : previous.price()));
     try {
       var exact = shoonya.getExactQuote(s).orElse(null);
       now = clock.instant();
@@ -189,28 +191,35 @@ public class CoveredCallQuotes {
           || !expected.equals(exact.exchange())
           || exact.quote() == null
           || !exact.quote().hasConfirmedIdentity()
-          || !recent(exact.providerSnapshotAt(), now)
+          || !validObservation(exact.providerSnapshotAt(), now)
           || !recent(exact.receivedAt(), now)
           || (exact.providerUpdatedAt() != null && exact.providerUpdatedAt().isAfter(now)))
-        return null;
+        return previous == null ? null : previous.price();
       var q = exact.quote();
+      boolean live = quoteSessionOpen(s, now) && recent(exact.providerSnapshotAt(), now);
       boolean book = positive(q.bestBid()) && positive(q.bestAsk()) && q.bestBid() <= q.bestAsk();
+      // Outside the quote session, show the provider's dated last change when available.
+      // A REST response time must never make an old closing price executable.
+      Instant ltpAt =
+          !quoteSessionOpen(s, now) && exact.providerUpdatedAt() != null
+              ? exact.providerUpdatedAt()
+              : exact.providerSnapshotAt();
       var price =
           new Price(
               s.getScripCode(),
               positive(q.lastPrice()) ? q.lastPrice() : null,
-              exact.providerSnapshotAt(),
-              positive(q.lastPrice()),
+              ltpAt,
+              positive(q.lastPrice()) && live,
               book ? q.bestBid() : null,
               book ? q.bestAsk() : null,
               book ? quantity(q.bidQuantity()) : null,
               book ? quantity(q.askQuantity()) : null,
               exact.providerSnapshotAt(),
-              book);
+              book && live);
       fallback.put(key, new Attempt(clock.instant(), price));
       return price;
     } catch (RuntimeException unavailable) {
-      return null;
+      return previous == null ? null : previous.price();
     }
   }
 
@@ -227,7 +236,10 @@ public class CoveredCallQuotes {
         "SHAREKHAN_WS".equals(q.getBookSource())
             && s.getExchange().equals(q.getBookExchange())
             && identity.equals(q.getBookProviderIdentity());
-    Double ltp = ltpIdentity && positive(q.getLastTradedPrice()) ? q.getLastTradedPrice() : null;
+    Double ltp =
+        ltpIdentity && validObservation(q.getLastLtpAt(), now) && positive(q.getLastTradedPrice())
+            ? q.getLastTradedPrice()
+            : null;
     boolean book =
         bookIdentity
             && q.isCoherentBook()
@@ -247,18 +259,39 @@ public class CoveredCallQuotes {
         book && recent(q.getLastBookAt(), now));
   }
 
-  private static Price observed(Price p, Instant now) {
+  private static Price observed(Price p, Instant now, boolean sessionOpen) {
     return new Price(
         p.scripCode(),
         p.ltp(),
         p.ltpAt(),
-        p.ltpFresh() && recent(p.ltpAt(), now),
+        sessionOpen && p.ltpFresh() && recent(p.ltpAt(), now),
         p.bid(),
         p.ask(),
         p.bidQuantity(),
         p.askQuantity(),
         p.bookAt(),
-        p.bookFresh() && recent(p.bookAt(), now));
+        sessionOpen && p.bookFresh() && recent(p.bookAt(), now));
+  }
+
+  private static Price latestLtp(Price a, Price b) {
+    if (!positive(a.ltp()) || a.ltpAt() == null) return b;
+    if (!positive(b.ltp()) || b.ltpAt() == null) return a;
+    return b.ltpAt().isAfter(a.ltpAt()) ? b : a;
+  }
+
+  private static boolean validObservation(Instant at, Instant now) {
+    return at != null && at.isAfter(Instant.EPOCH) && !at.isAfter(now);
+  }
+
+  // Display policy only; order placement keeps its own broker/session validation.
+  private static boolean quoteSessionOpen(ScriptMasterEntity s, Instant at) {
+    var local = at.atZone(ZoneId.of("Asia/Kolkata"));
+    return local.getDayOfWeek() != DayOfWeek.SATURDAY
+        && local.getDayOfWeek() != DayOfWeek.SUNDAY
+        && !local.toLocalTime().isBefore(LocalTime.of(9, 15))
+        && local
+            .toLocalTime()
+            .isBefore("NC".equals(s.getExchange()) ? LocalTime.of(16, 0) : LocalTime.of(15, 40));
   }
 
   private static Double quantity(Double value) {
@@ -292,7 +325,7 @@ public class CoveredCallQuotes {
   @Scheduled(fixedDelay = 5000)
   public synchronized void expire() {
     var now = clock.instant();
-    fallback.entrySet().removeIf(e -> !e.getValue().at().plusSeconds(20).isAfter(now));
+    fallback.entrySet().removeIf(e -> !e.getValue().at().plusSeconds(60).isAfter(now));
     for (var i = leases.entrySet().iterator(); i.hasNext(); ) {
       var e = i.next();
       if (!e.getValue().isAfter(now)) {

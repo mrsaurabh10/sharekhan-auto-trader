@@ -4,7 +4,7 @@
 <title>Covered Call · AutoTrader</title>
 <meta name="cc-csrf-header" th:content="${_csrf.headerName}"><meta name="cc-csrf-token" th:content="${_csrf.token}">
 <link rel="stylesheet" href="/portal/portal.css"><link rel="stylesheet" href="/portal/covered-call.css?v=20261202-closeboth1">
-<script src="/portal/covered-call.js?v=20261202-closeboth1" defer></script><script src="/portal/covered-call-quotes.js?v=20261202-live1" defer></script><script src="/portal/covered-call-close.js?v=20261202-closeboth1" defer></script></head>
+<script src="/portal/covered-call.js?v=20261202-closeboth1" defer></script><script src="/portal/covered-call-quotes.js?v=20261202-postmarket1" defer></script><script src="/portal/covered-call-close.js?v=20261202-postmarket1" defer></script></head>
 <body><a class="skip-link" href="#main">Skip to covered call</a><div class="shell">
 <aside class="sidebar"><a class="brand" href="/dashboard"><span class="brand-mark">↗</span> AutoTrader</a>
 <nav aria-label="Main navigation"><a href="/dashboard">My workspace</a><a href="/stock-analysis">Stock Analysis</a><a href="/covered-call" aria-current="page">Covered Call</a></nav></aside>
@@ -24,13 +24,13 @@
 <label>Minimum call premium (₹)<input id="ccPremium" type="number" min="0.01" step="0.05" inputmode="decimal"></label></div>
 <p id="ccContract" class="muted">Only listed stock calls on the selected underlying are shown.</p>
 <button id="ccPreview" class="primary" type="button" disabled>Check coverage &amp; prices</button>
-</section><section class="card"><section id="ccMarket" aria-labelledby="ccMarketTitle"><div class="row"><h2 id="ccMarketTitle">Live prices &amp; premium</h2><span class="badge">Auto-updating</span></div>
+</section><section class="card"><section id="ccMarket" aria-labelledby="ccMarketTitle"><div class="row"><h2 id="ccMarketTitle">Prices &amp; premium</h2><span class="badge">Auto-updating</span></div>
 <p id="ccMarketStatus" class="muted" role="status">Select a stock to start live quotes.</p>
 <div class="cc-market-grid">
 <div><span>Stock LTP</span><strong id="ccStockLtp">—</strong><small id="ccStockQuoteAt">Waiting for stock LTP</small></div>
 <div><span>Call option LTP</span><strong id="ccOptionLtp">—</strong><small id="ccOptionQuoteAt">Select an exact call</small></div>
 <div><span>Contract lot size</span><strong id="ccLotSize">—</strong><small>Shares in one option lot</small></div>
-<div><span>Premium / lot at LTP</span><strong id="ccLtpPremiumLot">—</strong><small>LTP × contract lot size</small></div>
+<div><span>Premium / lot at LTP</span><strong id="ccLtpPremiumLot">—</strong><small id="ccLtpPremiumNote">LTP × contract lot size</small></div>
 <div><span>Premium / lot at sell bid</span><strong id="ccBidPremiumLot">—</strong><small>Indicative gross selling premium</small></div>
 <div><span>Premium for selected lots at bid</span><strong id="ccBidPremiumTotal">—</strong><small id="ccSelectedLots">1 lot selected</small></div>
 </div><p id="ccMarketBook" class="muted"></p></section><h2>3. Review your position</h2><div id="ccReview" class="cc-summary">Choose the exact call, lots and premium to review.</div>

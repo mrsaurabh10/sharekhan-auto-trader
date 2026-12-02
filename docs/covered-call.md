@@ -66,3 +66,14 @@ Automation uses the covered stock's ordinary cash continuous window, weekdays **
 Persistence is additive: `covered_call_position` gains nullable `close_job_id` and `close_stock_pending boolean not null default false`; the new versioned job table has a unique position identity plus state/account indexes. Existing rows do not create approvals. At first deployment, verify the job table is empty and all prior allocations have the default false flag. Rollback to a pre-feature runtime is safe only when no active combined exits remain; otherwise pause/reconcile existing broker orders first because older runtimes do not understand these claims. Retain current and verified rollback images/configuration.
 
 Authoritative session references: https://www.nseindia.in/static/products-services/closing-auction-session and https://www.sharekhan.com/financial-blog/blogs/closing-auction-session-cas-explained-a-comprehensive-guide .
+
+After-market prices: the page displays the most recent identity-verified stock and
+exact-call LTP with its date/time, including a dated REST snapshot when a restarted
+WebSocket cache is empty. Outside the quote session it labels these as market
+closed / last available, and still shows LTP × lot size as an indicative reference.
+An old snapshot or a newly retrieved closing price does not become a live quote:
+collectible bid premiums, depth eligibility and executable bid/ask P&L remain
+withheld. The close review also shows both LTP references. Read failures retain a
+previously verified price without advancing its timestamp. Provider polling is
+throttled to once per 30 seconds per contract outside the quote session; page
+refresh checks continue automatically. No credential refresh or order is triggered.

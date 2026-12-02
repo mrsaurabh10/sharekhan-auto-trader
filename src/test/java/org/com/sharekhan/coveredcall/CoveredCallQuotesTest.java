@@ -270,7 +270,10 @@ class CoveredCallQuotesTest {
             Optional.of(
                 new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
                     q, "NSE", clock.at, clock.at, clock.at)));
-    assertThat(service.read(11, 22, 1).call().ltp()).isNull();
+    var retained = service.read(11, 22, 1).call();
+    assertThat(retained.ltp()).isEqualTo(59);
+    assertThat(retained.ltpFresh()).isFalse();
+    assertThat(retained.ltpAt()).isEqualTo(clock.at.minusSeconds(23));
   }
 
   @Test
@@ -309,5 +312,93 @@ class CoveredCallQuotesTest {
     assertThat(result.stock().ltpFresh()).isFalse();
     assertThat(result.call().ltpFresh()).isTrue();
     assertThat(result.checkedAt()).isEqualTo(clock.at);
+  }
+
+  @Test
+  void afterMarketColdCacheShowsDatedExactLtpButNeverCollectiblePremium() {
+    clock.at = Instant.parse("2026-12-02T17:00:00Z");
+    when(cache.getSharekhanSnapshot(anyInt())).thenReturn(Optional.empty());
+    var close = Instant.parse("2026-12-02T10:00:00Z");
+    for (int code : List.of(11, 22)) {
+      var script = scripts.findById(code).orElseThrow();
+      var q =
+          new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+              "EXACT" + code,
+              "T" + code,
+              "EXACT" + code,
+              "T" + code,
+              code == 11 ? 1180d : 63.55,
+              60d,
+              64d);
+      when(shoonya.getExactQuote(script))
+          .thenReturn(
+              Optional.of(
+                  new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                      q, code == 11 ? "NSE" : "NFO", clock.at, close, close)));
+    }
+    var r = service.read(11, 22, 1);
+    assertThat(r.stock().ltp()).isEqualTo(1180);
+    assertThat(r.call().ltp()).isEqualTo(63.55);
+    assertThat(r.call().ltpAt()).isEqualTo(close);
+    assertThat(r.stockMarketClosed()).isTrue();
+    assertThat(r.callMarketClosed()).isTrue();
+    assertThat(r.stock().ltpFresh()).isFalse();
+    assertThat(r.call().ltpFresh()).isFalse();
+    assertThat(r.call().bookFresh()).isFalse();
+    assertThat(r.premiumAtBidTotal()).isNull();
+    assertThat(r.sufficientBidDepth()).isFalse();
+    clock.at = clock.at.plusSeconds(10);
+    assertThat(service.read(11, 22, 1).call().ltpAt()).isEqualTo(close);
+    verify(shoonya, times(1)).getExactQuote(call);
+    clock.at = clock.at.plusSeconds(21);
+    when(shoonya.getExactQuote(call)).thenReturn(Optional.empty());
+    assertThat(service.read(11, 22, 1).call().ltp()).isEqualTo(63.55);
+    assertThat(service.read(11, 22, 1).call().ltpFresh()).isFalse();
+  }
+
+  @Test
+  void freshRestResponseAfterCloseDoesNotLabelOldPriceLive() {
+    clock.at = Instant.parse("2026-12-02T17:00:00Z");
+    when(cache.getSharekhanSnapshot(22)).thenReturn(Optional.empty());
+    var last = clock.at.minusSeconds(7200);
+    var q =
+        new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+            "EXACT", "T22", "EXACT", "T22", 63.55, 60d, 64d);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NFO", clock.at, last, clock.at)));
+    var r = service.read(11, 22, 1);
+    assertThat(r.call().ltp()).isEqualTo(63.55);
+    assertThat(r.call().ltpAt()).isEqualTo(last);
+    assertThat(r.call().ltpFresh()).isFalse();
+    assertThat(r.premiumAtBidTotal()).isNull();
+  }
+
+  @Test
+  void staleRestLtpCanBeDisplayedDuringMarketButCannotBecomeExecutable() {
+    when(cache.getSharekhanSnapshot(22)).thenReturn(Optional.empty());
+    var at = clock.at.minusSeconds(30);
+    var q =
+        new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+            "EXACT", "T22", "EXACT", "T22", 63.55, 60d, 64d);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NFO", clock.at, at, at)));
+    var r = service.read(11, 22, 1);
+    assertThat(r.call().ltp()).isEqualTo(63.55);
+    assertThat(r.call().ltpFresh()).isFalse();
+    assertThat(r.callMarketClosed()).isFalse();
+    assertThat(r.premiumAtBidTotal()).isNull();
+    clock.at = clock.at.plusSeconds(3);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NFO", clock.at, clock.at, clock.at.plusSeconds(1))));
+    assertThat(service.read(11, 22, 1).call().ltpAt()).isEqualTo(at);
   }
 }

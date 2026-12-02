@@ -25,7 +25,8 @@
       $('ccCloseAllocation').textContent=`${value.symbol} · ${value.expiry} · ₹${value.strike} CE · ${value.units} allocated shares. Stock cost ${money(value.stockCost)}; call entry premium ${money(value.callPremium)}.`;
       $('ccCloseSession').textContent=(value.sessionOpen?'Eligible submission time. ':'Outside the normal stock exit window. ')+value.sessionMessage;
       const stock=value.market?.stock,call=value.market?.call;
-      $('ccCloseReferences').textContent=`Stock bid: ${stock?.bookFresh?money(stock.bid):'unavailable or stale'} · Call ask: ${call?.bookFresh?money(call.ask):'unavailable or stale'}. Quotes are indicative; your limits are not changed automatically.`;
+      const quoteLabel=(q,closed)=>q?.ltp>0&&q?.ltpAt?`${money(q.ltp)} · ${new Date(q.ltpAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST · ${closed?'market closed / last available':q.ltpFresh?'live':'last available / stale'}`:'unavailable';
+      $('ccCloseReferences').textContent=`Stock LTP: ${quoteLabel(stock,value.market?.stockMarketClosed)}. Call LTP: ${quoteLabel(call,value.market?.callMarketClosed)}. Stock bid: ${stock?.bookFresh?money(stock.bid):'unavailable or stale'} · Call ask: ${call?.bookFresh?money(call.ask):'unavailable or stale'}. Quotes are indicative; your limits are not changed automatically.`;
       $('ccCloseMark').textContent='Indicative combined gross P&L at the quoted bid/ask: '+money(value.combinedMarkGrossPnl)+' · before charges';
       $('ccCloseCallLimit').value=value.callAlreadyClosed?value.callActualBuyback:value.callLimit??(call?.bookFresh?call.ask:'');
       $('ccCloseStockLimit').value=value.stockLimit??(stock?.bookFresh?stock.bid:'');
