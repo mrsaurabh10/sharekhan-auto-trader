@@ -19,8 +19,14 @@ import org.springframework.web.server.ResponseStatusException;
 public class CoveredCallHoldings {
   private final TokenStoreService tokens;
   private final CryptoService crypto;
+  private final org.com.sharekhan.repository.ScriptMasterRepository scripts;
 
-  public record Holding(String symbol, long settled, long eligible, Double averagePrice) {}
+  public record Holding(
+      String symbol, long settled, long eligible, Double averagePrice, long deliveryPositions) {
+    public Holding(String symbol, long settled, long eligible, Double averagePrice) {
+      this(symbol, settled, eligible, averagePrice, 0);
+    }
+  }
 
   public List<Holding> load(BrokerCredentialsEntity broker) {
     if (!"SHAREKHAN".equalsIgnoreCase(broker.getBrokerName()))
@@ -34,9 +40,21 @@ public class CoveredCallHoldings {
     try {
       String key = crypto.decrypt(broker.getApiKey());
       var client = createClient(key, token.getToken());
-      return parse(
+      return mergeDelivery(
           SharekhanConsoleSilencer.call(() -> client.getHolding(broker.getCustomerId())),
-          broker.getCustomerId());
+          SharekhanConsoleSilencer.call(() -> client.getPosition(broker.getCustomerId())),
+          SharekhanConsoleSilencer.call(() -> client.getOrder(broker.getCustomerId())),
+          broker.getCustomerId(),
+          symbol -> {
+            var matches =
+                scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("NC", symbol).stream()
+                    .filter(x -> x.getExpiry() == null || x.getExpiry().isBlank())
+                    .toList();
+            if (matches.size() != 1)
+              throw new IllegalArgumentException("Ambiguous cash stock identity");
+            return matches.getFirst().getScripCode();
+          },
+          java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")));
     } catch (ResponseStatusException ex) {
       throw ex;
     } catch (Exception ex) {
@@ -97,6 +115,110 @@ public class CoveredCallHoldings {
       result.put(
           symbol,
           new Holding(symbol, dp, eligible, Double.isFinite(cost) && cost > 0 ? cost : null));
+    }
+    return List.copyOf(result.values());
+  }
+
+  /**
+   * Only today's net delivery buys are added: carry/DP/receivable quantities are never added again.
+   */
+  static List<Holding> mergeDelivery(
+      JSONObject holdings,
+      JSONObject positions,
+      JSONObject orders,
+      Long customer,
+      java.util.function.Function<String, Integer> cashCode,
+      java.time.LocalDate today) {
+    Map<String, Holding> result = new LinkedHashMap<>();
+    for (var h : parse(holdings, customer)) result.put(h.symbol(), h);
+    Set<String> restricted = new HashSet<>();
+    var hs = rows(holdings);
+    for (int i = 0; i < hs.length(); i++) {
+      var h = hs.getJSONObject(i);
+      if (!"Y".equalsIgnoreCase(h.optString("tradingAllowed")))
+        restricted.add(h.getString("tradingSymbol").trim().toUpperCase(Locale.ROOT));
+    }
+    var ps = rows(positions);
+    var os = rows(orders);
+    Set<String> seen = new HashSet<>();
+    for (int i = 0; i < ps.length(); i++) {
+      var p = ps.getJSONObject(i);
+      if (p.getLong("customerId") != customer)
+        throw new IllegalArgumentException("Position account mismatch");
+      if (!Set.of("NC", "NSE").contains(p.getString("exchange").toUpperCase(Locale.ROOT))
+          || !"INVESTMENT".equalsIgnoreCase(p.getString("productType"))) continue;
+      String symbol = p.getString("tradingSymbol").trim().toUpperCase(Locale.ROOT);
+      if (!seen.add(symbol)) throw new IllegalArgumentException("Duplicate delivery position");
+      if (restricted.contains(symbol)) continue;
+      long buys = number(p, "buyQty"), sells = number(p, "sellQty");
+      long opening = new java.math.BigDecimal(p.get("openQty").toString()).longValueExact();
+      long net = new java.math.BigDecimal(p.get("netQty").toString()).longValueExact();
+      long day = Math.subtractExact(buys, sells);
+      if (net != Math.addExact(opening, day)
+          || number(p, "intradayQty") != 0
+          || number(p, "bracketedQty") != 0)
+        throw new IllegalArgumentException("Unverified delivery position quantities");
+      var base = result.getOrDefault(symbol, new Holding(symbol, 0, 0, null));
+      if (day <= 0) {
+        // Existing exposure verification also blocks external same-stock sells before placement.
+        if (day < 0)
+          result.put(
+              symbol,
+              new Holding(
+                  symbol, base.settled(), Math.max(0, Math.addExact(base.eligible(), day)), null));
+        continue;
+      }
+      int code = cashCode.apply(symbol);
+      int positionCode = p.getInt("scripCode");
+      if (code <= 0 || (positionCode != 0 && positionCode != code))
+        throw new IllegalArgumentException("Position stock identity mismatch");
+      long orderBuys = 0, orderSells = 0;
+      double buyValue = 0;
+      boolean knownCost = true;
+      Set<String> orderIds = new HashSet<>();
+      for (int j = 0; j < os.length(); j++) {
+        var o = os.getJSONObject(j);
+        if (o.getLong("customerId") != customer)
+          throw new IllegalArgumentException("Order account mismatch");
+        if (!symbol.equalsIgnoreCase(o.getString("tradingSymbol").trim())
+            || !Set.of("NC", "NSE").contains(o.getString("exchange").toUpperCase(Locale.ROOT))
+            || !"INVESTMENT".equalsIgnoreCase(o.getString("productType"))) continue;
+        long filled = number(o, "execQty");
+        if (filled == 0) continue;
+        if (!orderIds.add(o.getString("orderId"))
+            || o.getInt("scripCode") != code
+            || !java.time.LocalDate.parse(o.getString("orderDateTime").substring(0, 10))
+                .equals(today)
+            || filled > number(o, "orderQty"))
+          throw new IllegalArgumentException("Unverified delivery fill");
+        String side = o.getString("buySell");
+        if ("B".equalsIgnoreCase(side)) {
+          orderBuys = Math.addExact(orderBuys, filled);
+          double price = o.optDouble("execPrice", Double.NaN);
+          if (!Double.isFinite(price) || price <= 0) knownCost = false;
+          else buyValue += filled * price;
+        } else if ("S".equalsIgnoreCase(side)) orderSells = Math.addExact(orderSells, filled);
+        else throw new IllegalArgumentException("Unknown delivery fill side");
+      }
+      if (orderBuys != buys || orderSells != sells)
+        throw new IllegalArgumentException("Delivery position does not match today's fills");
+      long added = Math.max(0, Math.min(net, day));
+      if (added == 0) continue;
+      long eligible = Math.addExact(base.eligible(), added);
+      Double cost =
+          knownCost && sells == 0 && (base.eligible() == 0 || base.averagePrice() != null)
+              ? ((base.eligible() == 0 ? 0 : base.eligible() * base.averagePrice())
+                      + added * (buyValue / buys))
+                  / eligible
+              : null;
+      result.put(
+          symbol,
+          new Holding(
+              symbol,
+              base.settled(),
+              eligible,
+              cost != null && Double.isFinite(cost) ? cost : null,
+              added));
     }
     return List.copyOf(result.values());
   }

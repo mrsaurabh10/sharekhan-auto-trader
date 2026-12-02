@@ -4,7 +4,7 @@
 <title>Covered Call · AutoTrader</title>
 <meta name="cc-csrf-header" th:content="${_csrf.headerName}"><meta name="cc-csrf-token" th:content="${_csrf.token}">
 <link rel="stylesheet" href="/portal/portal.css"><link rel="stylesheet" href="/portal/covered-call.css?v=20261202-live1">
-<script src="/portal/covered-call.js?v=20261202-orderfix1" defer></script><script src="/portal/covered-call-quotes.js?v=20261202-live1" defer></script></head>
+<script src="/portal/covered-call.js?v=20261202-status1" defer></script><script src="/portal/covered-call-quotes.js?v=20261202-live1" defer></script></head>
 <body><a class="skip-link" href="#main">Skip to covered call</a><div class="shell">
 <aside class="sidebar"><a class="brand" href="/dashboard"><span class="brand-mark">↗</span> AutoTrader</a>
 <nav aria-label="Main navigation"><a href="/dashboard">My workspace</a><a href="/stock-analysis">Stock Analysis</a><a href="/covered-call" aria-current="page">Covered Call</a></nav></aside>
@@ -41,6 +41,6 @@
 <button type="button" id="ccSell" class="primary" disabled>Review call sale</button>
 <p class="muted">Combined P&amp;L is before charges and uses only the shares allocated to this call. Stock downside remains; upside is capped at the strike. Physical-settlement charges are unverified. No scheduled call exit is configured. If held to expiry, settlement and any broker square-off follow your broker’s rules; confirm delivery eligibility and charges with the broker.</p>
 </section></div>
-<section class="card cc-section"><div class="row"><h2>Your covered call orders &amp; positions</h2></div><p class="muted">Pending or uncertain orders retain their share reservation. A stock purchase counts as coverage only after it appears in eligible settled holdings. Orders placed outside this app can change coverage; refresh and review your broker account.</p><div id="ccPositions" class="cc-positions">Select an account.</div></section>
+<section class="card cc-section"><div class="row"><h2>Your covered call orders &amp; positions</h2></div><p class="muted">Pending or uncertain orders retain their share reservation. Coverage includes eligible settled holdings and confirmed net delivery buys verified against today’s broker orders. Intraday and financed positions do not count. Orders placed outside this app can change coverage; refresh and review your broker account.</p><p id="ccPositionStatus" class="muted" role="status">Order status updates automatically after selecting an account.</p><div id="ccPositions" class="cc-positions">Select an account.</div></section>
 <dialog id="ccConfirm"><form method="dialog"><h2 id="ccConfirmTitle">Confirm order</h2><p id="ccConfirmText"></p><p>Submitting sends an order to the selected account. A submitted order may remain pending or fill partially.</p><div class="row"><button value="cancel" class="secondary">Back</button><button id="ccConfirmSubmit" class="primary" value="confirm">Confirm order</button></div></form></dialog>
 </main></div></div></body></html>

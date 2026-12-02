@@ -152,6 +152,7 @@ public class CoveredCallService {
               Map<String, Object> row = new LinkedHashMap<>();
               row.put("symbol", h.symbol());
               row.put("settled", h.settled());
+              row.put("deliveryPositions", h.deliveryPositions());
               row.put("eligible", h.eligible());
               row.put("reserved", reserved);
               row.put("available", Math.max(0, h.eligible() - reserved));
@@ -363,6 +364,8 @@ public class CoveredCallService {
                     tr.put("id", t.getId());
                     tr.put("status", t.getStatus());
                     tr.put("entryPrice", t.getEntryPrice());
+                    tr.put("actualEntryPrice", t.getActualEntryPrice());
+                    tr.put("orderId", t.getOrderId());
                     tr.put("exitPrice", t.getExitPrice());
                     tr.put("quantity", t.getQuantity());
                     return tr;

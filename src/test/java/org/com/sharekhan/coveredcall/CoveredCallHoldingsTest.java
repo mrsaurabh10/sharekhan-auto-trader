@@ -104,4 +104,132 @@ class CoveredCallHoldingsTest {
                 .eligible())
         .isEqualTo(150);
   }
+
+  JSONObject delivery() {
+    return new JSONObject()
+        .put("customerId", 123)
+        .put("exchange", "NC")
+        .put("productType", "INVESTMENT")
+        .put("tradingSymbol", "POLICYBZR")
+        .put("scripCode", 0)
+        .put("buyQty", 350)
+        .put("sellQty", 0)
+        .put("netQty", 350)
+        .put("openQty", 0)
+        .put("dpQty", 0)
+        .put("intradayQty", 0)
+        .put("bracketedQty", 0);
+  }
+
+  JSONObject fill() {
+    return new JSONObject()
+        .put("customerId", 123)
+        .put("exchange", "NC")
+        .put("productType", "INVESTMENT")
+        .put("tradingSymbol", "POLICYBZR")
+        .put("scripCode", 6656)
+        .put("orderId", "301559557")
+        .put("buySell", "B")
+        .put("execQty", 350)
+        .put("orderQty", 350)
+        .put("execPrice", "1179.10")
+        .put("orderDateTime", "2026-12-02 14:24:40");
+  }
+
+  java.util.List<CoveredCallHoldings.Holding> merge(JSONObject hs, JSONObject ps, JSONObject os) {
+    return CoveredCallHoldings.mergeDelivery(
+        hs, ps, os, 123L, symbol -> 6656, java.time.LocalDate.of(2026, 12, 2));
+  }
+
+  @Test
+  void verifiedDeliveryFillCountsEvenBeforeItAppearsInHoldings() {
+    var h = merge(response(), response(delivery()), response(fill())).getFirst();
+    assertThat(h.settled()).isZero();
+    assertThat(h.deliveryPositions()).isEqualTo(350);
+    assertThat(h.eligible()).isEqualTo(350);
+    assertThat(h.averagePrice()).isEqualTo(1179.1);
+  }
+
+  @Test
+  void carryForwardAndReceivableAreNotAddedToTodaysBuysAgain() {
+    var base =
+        row()
+            .put("dp", 350)
+            .put("aval", 700)
+            .put("pledge", 0)
+            .put("dpmarginQty", 0)
+            .put("marginQty", 0)
+            .put("receivable", 350)
+            .put("holdPrice", 1000);
+    var pos = delivery().put("openQty", 350).put("dpQty", 350).put("netQty", 700);
+    var h = merge(response(base), response(pos), response(fill())).getFirst();
+    assertThat(h.eligible()).isEqualTo(700);
+    assertThat(h.deliveryPositions()).isEqualTo(350);
+    var nextDay =
+        delivery().put("buyQty", 0).put("netQty", 350).put("openQty", 350).put("dpQty", 350);
+    assertThat(merge(response(base), response(nextDay), response()).getFirst().eligible())
+        .isEqualTo(350);
+  }
+
+  @Test
+  void intradayFinancedAndUnfilledPurchasesDoNotProvideDeliveryCoverage() {
+    for (String product : java.util.List.of("BIGTRADE", "BIGTRADEPLUS", "EMF"))
+      assertThat(
+              merge(response(), response(delivery().put("productType", product)), response(fill())))
+          .isEmpty();
+    assertThatThrownBy(
+            () -> merge(response(), response(delivery()), response(fill().put("execQty", 0))))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+            () -> merge(response(), response(delivery().put("intradayQty", 350)), response(fill())))
+        .isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void mismatchedStaleDuplicateOrWrongAccountFillsNeverIncreaseCoverage() {
+    for (var f :
+        java.util.List.of(
+            fill().put("scripCode", 99),
+            fill().put("customerId", 999),
+            fill().put("orderDateTime", "2026-12-01 14:24:40"),
+            fill().put("execQty", 349)))
+      assertThatThrownBy(() -> merge(response(), response(delivery()), response(f)))
+          .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> merge(response(), response(delivery()), response(fill(), fill())))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> merge(response(), response(delivery(), delivery()), response(fill())))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+            () -> merge(response(), response(delivery().put("customerId", 999)), response(fill())))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+            () -> merge(response(), response(delivery().put("netQty", 700)), response(fill())))
+        .isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  void onlyConfirmedPartialFillQuantityCanBeAllocated() {
+    var p = delivery().put("buyQty", 100).put("netQty", 100);
+    var f = fill().put("execQty", 100);
+    assertThat(merge(response(), response(p), response(f)).getFirst().eligible()).isEqualTo(100);
+  }
+
+  @Test
+  void closingAnOpeningShortCannotCountTheWholeBuyAsOwnedShares() {
+    var p = delivery().put("buyQty", 450).put("openQty", -100);
+    var f = fill().put("orderQty", 450).put("execQty", 450);
+    assertThat(merge(response(), response(p), response(f)).getFirst().eligible()).isEqualTo(350);
+  }
+
+  @Test
+  void disabledHoldingCannotBeMadeEligibleThroughDeliveryPosition() {
+    assertThat(
+            merge(
+                    response(row().put("tradingAllowed", "N")),
+                    response(delivery()),
+                    response(fill()))
+                .getFirst()
+                .eligible())
+        .isZero();
+  }
 }

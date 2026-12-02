@@ -95,4 +95,14 @@ class CoveredCallGuardTest {
     p.setReleased(true);
     assertThatThrownBy(() -> guard.position(t)).isInstanceOf(RuntimeException.class);
   }
+
+  @Test
+  void verifiedDeliveryPositionsCanCoverButReducedPositionStopsFinalSale() {
+    when(holdings.load(b))
+        .thenReturn(List.of(new CoveredCallHoldings.Holding("POLICYBZR", 0, 350, 1179.1, 350)));
+    assertThat(guard.position(t)).isSameAs(p);
+    when(holdings.load(b))
+        .thenReturn(List.of(new CoveredCallHoldings.Holding("POLICYBZR", 0, 349, 1179.1, 349)));
+    assertThatThrownBy(() -> guard.position(t)).hasMessageContaining("no longer cover");
+  }
 }

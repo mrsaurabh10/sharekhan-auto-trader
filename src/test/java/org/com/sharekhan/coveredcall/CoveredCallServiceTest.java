@@ -227,6 +227,41 @@ class CoveredCallServiceTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
+  void confirmedPurchaseShowsActualFillAndOrderWhileAwaitingEligibleHoldings() {
+    when(holdings.load(broker)).thenReturn(List.of());
+    var position =
+        service.submit(
+            new CoveredCallService.Order(2L, 11, 22, 1, 350, 1179.1, "11111111-1111-1111"), true);
+    when(requests.findBySource(CoveredCallRules.PREFIX + position.getId()))
+        .thenReturn(
+            List.of(
+                TriggerTradeRequestEntity.builder()
+                    .id(9L)
+                    .status(TriggeredTradeStatus.EXECUTED)
+                    .build()));
+    when(trades.findByTriggerRequestId(9L))
+        .thenReturn(
+            List.of(
+                TriggeredTradeSetupEntity.builder()
+                    .id(88L)
+                    .status(TriggeredTradeStatus.EXECUTED)
+                    .quantity(350L)
+                    .entryPrice(1179.1)
+                    .actualEntryPrice(1179d)
+                    .orderId("301559557")
+                    .build()));
+    var view = service.positionViews(2L).getFirst();
+    var tradeViews = (List<Map<String, Object>>) view.get("trades");
+    assertThat(tradeViews.getFirst())
+        .containsEntry("status", TriggeredTradeStatus.EXECUTED)
+        .containsEntry("actualEntryPrice", 1179d)
+        .containsEntry("orderId", "301559557");
+    assertThat(view.get("released")).isEqualTo(false);
+    verify(execution, times(1)).executeTriggeredTrade(any());
+  }
+
+  @Test
   void stockPurchaseQuoteRequiresOnlyMissingShares() {
     var preview =
         service.preview(
