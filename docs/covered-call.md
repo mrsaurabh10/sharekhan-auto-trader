@@ -42,7 +42,7 @@ The visible page polls once every three seconds with a single active request, ca
 
 Live verification found that Sharekhan option updates can be sparse. When its LTP or book ages out, the display uses the existing read-only Shoonya exact-contract GetQuotes service, throttled per contract. Returned symbol/token/exchange, provider snapshot time and receipt time must all validate. Fresh snapshot observation time is kept separate from the last price-change time; no cached timestamp is rewritten and no synthetic bid/ask is created from LTP. Unavailable or malformed fallback quotes remain stale.
 
-Stock purchases use the exact NSE cash book fallback when the primary stream is unavailable, retaining identity, five-second freshness, spread, side-depth and reviewed limit checks. A pre-placement rejection reports that no order was submitted; position history includes the request reason. Such failures are never retried automatically.
+Stock-purchase review quotes use the exact NSE cash book fallback when the primary stream is unavailable, retaining identity and quote freshness checks. Those display checks do not gate a confirmed resting limit order. A pre-placement rejection reports that no order was submitted; position history includes the request reason. Such failures are never retried automatically.
 
 Order status refreshes every five seconds while the page is visible, independently of quote polling. Confirmed stock fills show EXECUTED, broker order ID and actual fill price while separately indicating pending settlement eligibility. Background status updates preserve selections and reviewed order limits; they never place orders.
 
