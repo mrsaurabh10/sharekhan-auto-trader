@@ -357,6 +357,8 @@ class SharekhanBrokerServiceTest {
         org.mockito.Mockito.verify(sdk,org.mockito.Mockito.times(2)).placeOrder(captured.capture());
         assertThat(captured.getAllValues()).extracting(o->o.transactionType).containsExactly("S","B");
         assertThat(captured.getAllValues()).allSatisfy(o->assertThat(o.productType).isEqualTo("INVESTMENT"));
+        assertThat(captured.getAllValues()).allSatisfy(o->{assertThat(o.orderType).isEqualTo("NORMAL");assertThat(o.validity).isEqualTo("GFD");});
+        assertThat(Double.parseDouble(captured.getAllValues().getFirst().price)).isEqualTo(50d);
         org.mockito.Mockito.verify(tokens,org.mockito.Mockito.never()).getAccessToken(org.mockito.ArgumentMatchers.any(org.com.sharekhan.enums.Broker.class));
     }
 

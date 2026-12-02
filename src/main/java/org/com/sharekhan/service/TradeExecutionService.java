@@ -3150,14 +3150,9 @@ public class TradeExecutionService {
             if(coveredCallGuard==null || !(brokerService instanceof org.com.sharekhan.service.broker.SharekhanBrokerService))
                 throw new InvalidTradeRequestException("This adapter does not support verified covered call execution");
             var reservation=coveredCallGuard.position(trigger);
-            boolean buy=!TradeSide.isShort(trigger);
-            var q=batmanBooks.book(trigger.getScripCode(),trigger.getExchange(),buy,trigger.getQuantity());
-            if(!org.com.sharekhan.strategy.batman.BatmanBooks.valid(q,Instant.now()))
-                throw new EntryNotReadyException("Waiting for a fresh exact-contract book; no order submitted");
-            double price=buy?q.getBestAsk():q.getBestBid();
-            Double depth=buy?q.getAskQuantity():q.getBidQuantity();
-            if(depth==null || depth<trigger.getQuantity() || (buy?price>reservation.getLimitPrice()+1e-7:price<reservation.getLimitPrice()-1e-7))
-                throw new EntryNotReadyException("Current price or quantity is outside your covered call limit; no order submitted");
+            // The user confirmed a resting DAY limit. Quotes/depth are indicative;
+            // broker matching may fill it later or partially, at this limit or better.
+            // The guard above still rechecks owned delivery coverage and reservations.
             return brokerService.placeOrder(trigger,ctx,reservation.getLimitPrice());
         }
         if (org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trigger.getSource())
@@ -3848,6 +3843,7 @@ public class TradeExecutionService {
     }
 
     private void scheduleEntryOrderChaseLocked(TriggeredTradeSetupEntity trade, boolean waitForBrokerTrigger) {
+        if (trade != null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource())) return;
         if (trade != null && org.com.sharekhan.strategy.SpotAtrPreviousDayBigTradePlusSellStrategy.isSell(trade.getSource())) return;
         if (trade == null || trade.getId() == null || !isUsableBrokerOrderId(trade.getOrderId())) {
             return;

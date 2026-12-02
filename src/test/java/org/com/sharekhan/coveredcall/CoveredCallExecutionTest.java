@@ -3,8 +3,6 @@ package org.com.sharekhan.coveredcall;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import java.time.Instant;
-import org.com.sharekhan.cache.QuoteCacheService;
 import org.com.sharekhan.dto.*;
 import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
 import org.com.sharekhan.service.TradeExecutionService;
@@ -28,49 +26,16 @@ class CoveredCallExecutionTest {
   }
 
   @Test
-  void finalAdmissionUsesReservedLimitAndExactBidQuantity() {
-    var execution = mock(TradeExecutionService.class, CALLS_REAL_METHODS);
-    var guard = mock(CoveredCallGuard.class);
-    var books = mock(BatmanBooks.class);
-    var broker = mock(SharekhanBrokerService.class);
-    ReflectionTestUtils.setField(execution, "coveredCallGuard", guard);
-    ReflectionTestUtils.setField(execution, "batmanBooks", books);
-    var t =
-        TriggeredTradeSetupEntity.builder()
-            .source("covered-call:one")
-            .scripCode(22)
-            .exchange("NF")
-            .entryAction("SELL")
-            .quantity(350L)
-            .entryPrice(50d)
-            .build();
-    var p = new CoveredCallPosition();
-    p.setLimitPrice(50d);
-    when(guard.position(t)).thenReturn(p);
-    var q =
-        QuoteCacheService.QuoteSnapshot.builder()
-            .scripCode(22)
-            .bestBid(50.10)
-            .bestAsk(50.15)
-            .bidQuantity(350d)
-            .askQuantity(350d)
-            .coherentBook(true)
-            .lastBookAt(Instant.now())
-            .build();
-    when(books.book(22, "NF", false, 350)).thenReturn(q);
-    var ctx = new BrokerContext();
-    when(broker.placeOrder(t, ctx, 50d))
-        .thenReturn(OrderPlacementResult.builder().success(true).build());
-    OrderPlacementResult result =
-        ReflectionTestUtils.invokeMethod(
-            execution, "attemptEntryPlacement", t, 50d, ctx, broker, false);
-    assertThat(result.isSuccess()).isTrue();
-    verify(broker).placeOrder(t, ctx, 50d);
-    verify(guard).position(t);
+  void restingSellUsesReservedLimitWithoutRequiringExecutableDepthOrQuotes() {
+    assertRestingLimit("SELL", "NF", 56d);
   }
 
   @Test
-  void insufficientBidDepthOrMissingBookNeverSubmits() {
+  void restingStockBuyUsesReservedLimitWithoutRequiringExecutableDepthOrQuotes() {
+    assertRestingLimit("BUY", "NC", 1179.1);
+  }
+
+  void assertRestingLimit(String side, String exchange, double limit) {
     var execution = mock(TradeExecutionService.class, CALLS_REAL_METHODS);
     var guard = mock(CoveredCallGuard.class);
     var books = mock(BatmanBooks.class);
@@ -81,34 +46,64 @@ class CoveredCallExecutionTest {
         TriggeredTradeSetupEntity.builder()
             .source("covered-call:one")
             .scripCode(22)
-            .exchange("NF")
-            .entryAction("SELL")
+            .exchange(exchange)
+            .entryAction(side)
             .quantity(350L)
-            .entryPrice(50d)
+            .entryPrice(limit)
             .build();
     var p = new CoveredCallPosition();
-    p.setLimitPrice(50d);
+    p.setLimitPrice(limit);
     when(guard.position(t)).thenReturn(p);
-    assertThatThrownBy(
-            () ->
-                ReflectionTestUtils.invokeMethod(
-                    execution, "attemptEntryPlacement", t, 50d, new BrokerContext(), broker, false))
-        .hasMessageContaining("fresh exact-contract book");
-    when(books.book(22, "NF", false, 350))
+    var ctx = new BrokerContext();
+    when(broker.placeOrder(t, ctx, limit))
         .thenReturn(
-            QuoteCacheService.QuoteSnapshot.builder()
-                .bestBid(50d)
-                .bestAsk(50.05)
-                .bidQuantity(349d)
-                .askQuantity(350d)
-                .coherentBook(true)
-                .lastBookAt(Instant.now())
+            OrderPlacementResult.builder()
+                .success(true)
+                .orderId("PENDING-LIMIT")
+                .status("Pending")
                 .build());
+    OrderPlacementResult result =
+        ReflectionTestUtils.invokeMethod(
+            execution, "attemptEntryPlacement", t, 1d, ctx, broker, true);
+    assertThat(result.isSuccess()).isTrue();
+    assertThat(result.getStatus()).isEqualTo("Pending");
+    verify(broker, times(1)).placeOrder(t, ctx, limit);
+    verify(guard).position(t);
+    verifyNoInteractions(books);
+  }
+
+  @Test
+  void failedCoverageNeverSubmitsEvenAsRestingLimit() {
+    var execution = mock(TradeExecutionService.class, CALLS_REAL_METHODS);
+    var guard = mock(CoveredCallGuard.class);
+    var broker = mock(SharekhanBrokerService.class);
+    ReflectionTestUtils.setField(execution, "coveredCallGuard", guard);
+    var t = TriggeredTradeSetupEntity.builder().source("covered-call:one").build();
+    when(guard.position(t))
+        .thenThrow(
+            new org.com.sharekhan.exception.EntryNotReadyException(
+                "Holdings no longer cover the reserved calls"));
     assertThatThrownBy(
             () ->
                 ReflectionTestUtils.invokeMethod(
-                    execution, "attemptEntryPlacement", t, 50d, new BrokerContext(), broker, false))
-        .hasMessageContaining("outside your covered call limit");
+                    execution, "attemptEntryPlacement", t, 56d, new BrokerContext(), broker, false))
+        .hasMessageContaining("no longer cover");
     verifyNoInteractions(broker);
+  }
+
+  @Test
+  void restingCoveredEntryDoesNotStartPriceChasing() {
+    var execution = mock(TradeExecutionService.class, CALLS_REAL_METHODS);
+    var controls = mock(org.com.sharekhan.repository.EntryChaseControlRepository.class);
+    ReflectionTestUtils.setField(execution, "entryChaseControlRepository", controls);
+    var t =
+        TriggeredTradeSetupEntity.builder()
+            .id(42L)
+            .orderId("PENDING-LIMIT")
+            .source("covered-call:one")
+            .status(org.com.sharekhan.enums.TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION)
+            .build();
+    ReflectionTestUtils.invokeMethod(execution, "scheduleEntryOrderChaseLocked", t, false);
+    verifyNoInteractions(controls);
   }
 }
