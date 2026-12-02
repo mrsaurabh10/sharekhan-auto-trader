@@ -33,3 +33,9 @@ Production rollout is not part of this change. Hibernate's existing ddl-auto upd
 Public API schema sources checked on 2026-12-02:
 - https://www.sharekhan.com/trading-api/documentation/holdings-and-limits
 - https://www.sharekhan.com/trading-api/documentation/overview (Holdings and daily orders documentation payloads)
+
+## Live quote display (2026-12-02)
+
+Selecting a stock starts the stock LTP display; selecting an exact call adds its LTP, actual contract lot size, gross premium per lot at LTP, gross premium per lot at the sell bid and gross bid premium for all selected lots. The authenticated GET `/api/covered-calls/quotes` is independent of holdings/account checks and does not require clicking order review. Responses are not cached. LTP is never substituted with the bid or ask.
+
+The visible page polls once every three seconds with a single active request, cancels old-selection requests, discards late responses and pauses while hidden or closed. Order limits are never overwritten by quote updates. Prices older than five seconds are marked stale; stale bid premiums are withheld. Insufficient displayed bid size is labelled indicative. Page-owned full feeds expire after polling stops and release only their named owner, preserving strategy and other page consumers. No order, position, subscription configuration or login is created by this endpoint.

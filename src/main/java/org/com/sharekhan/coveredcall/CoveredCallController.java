@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class CoveredCallController {
   private final CoveredCallService service;
+  private final CoveredCallQuotes quotes;
 
   @GetMapping("/covered-call")
   public String page() {
@@ -30,6 +31,17 @@ public class CoveredCallController {
   @ResponseBody
   public Object calls(@RequestParam Integer stockCode) {
     return service.calls(stockCode);
+  }
+
+  @GetMapping("/api/covered-calls/quotes")
+  @ResponseBody
+  public Object quotes(
+      @RequestParam int stockCode,
+      @RequestParam(required = false) Integer callCode,
+      @RequestParam(defaultValue = "1") int lots) {
+    return org.springframework.http.ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(quotes.read(stockCode, callCode, lots));
   }
 
   @GetMapping("/api/covered-calls/holdings")

@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 class CoveredCallSecurityTest {
   @Autowired MockMvc mvc;
   @MockBean CoveredCallService service;
+  @MockBean CoveredCallQuotes quotes;
   @MockBean AdminUserDetailsService users;
 
   @Test
@@ -53,6 +54,24 @@ class CoveredCallSecurityTest {
                 .contentType("application/json")
                 .content("{}"))
         .andExpect(status().isForbidden());
+    verifyNoInteractions(service);
+  }
+
+  @Test
+  void authenticatedQuotesAreReadOnlyAndNotCached() throws Exception {
+    when(quotes.read(11, null, 1))
+        .thenReturn(
+            new CoveredCallQuotes.Market(
+                null, null, null, null, null, null, null, false, java.time.Instant.now()));
+    mvc.perform(
+            get("/api/covered-calls/quotes")
+                .param("stockCode", "11")
+                .with(user("viewer").roles("USER")))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Cache-Control", "no-store"));
+    mvc.perform(get("/api/covered-calls/quotes").param("stockCode", "11"))
+        .andExpect(status().isUnauthorized());
+    verify(quotes).read(11, null, 1);
     verifyNoInteractions(service);
   }
 }
