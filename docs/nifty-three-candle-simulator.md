@@ -410,3 +410,19 @@ Provider references: https://tradingapi.mstock.com/docs/v1/typeA/market-quote-an
 and https://tradingapi.mstock.com/docs/v1/typeB/market-quote-and-instrument/.
 Dec2 read-only saved-session probes verified Type-A blank ticks and exact Type-B
 0.05 ticks for NFO64057/64061 andBFO822773.
+
+
+### Broker-specific provider source restriction (Dec2)
+
+An enabled user configuration `source_broker.<source>.<broker>` with value `false`
+excludes that broker from provider fan-out, including explicit/default routing.
+Keys use trimmed lower-case source/broker names; for example Saurabh's
+`source_broker.awr.mstock=false` blocks AWR for MStock while preserving the existing
+user-wide AWR permission for other brokers. Missing overrides inherit existing
+routing. A true override does not bypass the user-wide source opt-in.
+
+MStock also checks the override before entry placement, stop-limit placement and
+entry modification, covering previously queued requests. Disabled sources return
+`MSTOCK_SOURCE_DISABLED` before claiming/sending an entry. Exit placement,
+position reconciliation and cancellation are unaffected by this source switch.
+Three Candles subscriptions and MStock's overall trading flag remain unchanged.

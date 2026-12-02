@@ -8,6 +8,7 @@ import org.com.sharekhan.enums.Broker;
 import org.com.sharekhan.mstock.MStockSubmissionStore;
 import org.com.sharekhan.repository.*;
 import org.com.sharekhan.service.MStockInstrumentResolver;
+import org.com.sharekhan.service.SourceBrokerPolicy;
 import org.com.sharekhan.util.CryptoService;
 import org.json.*;
 import org.junit.jupiter.api.*;
@@ -22,13 +23,15 @@ class MStockBrokerServiceTest {
     MStockInstrumentRepository master = mock(MStockInstrumentRepository.class);
     BrokerCredentialsRepository accounts = mock(BrokerCredentialsRepository.class);
     MStockSubmissionStore submissions = mock(MStockSubmissionStore.class);
-    MStockBrokerService service = spy(new MStockBrokerService(tokens,crypto,instruments,master,accounts,submissions));
+    SourceBrokerPolicy sourcePolicy = mock(SourceBrokerPolicy.class);
+    MStockBrokerService service = spy(new MStockBrokerService(tokens,crypto,instruments,master,accounts,submissions,sourcePolicy));
     BrokerContext context = new BrokerContext(null, "untrusted-key", null, "MStock", 7L);
     TriggeredTradeSetupEntity trade;
     BrokerCredentialsEntity account;
     MStockInstrumentEntity instrument;
     @BeforeEach void setup() throws Exception {
         doReturn("regular").when(service).orderVariety();
+        when(sourcePolicy.allows(any(),any(),any())).thenReturn(true);
         trade = TriggeredTradeSetupEntity.builder().id(88L).triggerRequestId(99L).appUserId(2L).brokerCredentialsId(7L)
                 .scripCode(42).exchange("NF").symbol("TEST").quantity(50L).intraday(true).build();
         account = BrokerCredentialsEntity.builder().id(7L).appUserId(2L).brokerName("MStock").active(true).tradingEnabled(true).apiKey("cipher").build();
@@ -43,6 +46,16 @@ class MStockBrokerServiceTest {
         doReturn(ok(new JSONObject().put("order_id","12345"))).when(service).exchange(eq("POST"),anyString(),anyMap(),any());
         doReturn(ok(new JSONArray())).when(service).exchange(eq("GET"),eq("/orders"),anyMap(),any());
     }
+    @Test void blockedSourceNeverClaimsOrSendsAnEntryOrModification() throws Exception {
+        trade.setSource("awr");
+        when(sourcePolicy.allows(2L,"awr","MStock")).thenReturn(false);
+        assertThat(service.placeOrder(trade,context,10).getRejectionReason()).isEqualTo("MSTOCK_SOURCE_DISABLED");
+        assertThat(service.placeTriggerPriceEntryOrder(trade,context,10,10.05).getRejectionReason()).isEqualTo("MSTOCK_SOURCE_DISABLED");
+        assertThat(service.modifyEntryOrder(trade,context,"12345",10).getRejectionReason()).isEqualTo("MSTOCK_SOURCE_DISABLED");
+        verifyNoInteractions(submissions);
+        verify(service,never()).exchange(anyString(),anyString(),anyMap(),any());
+    }
+
     static MStockBrokerService.Response ok(Object data) {
         return new MStockBrokerService.Response(200,new JSONObject().put("status","success").put("data",data));
     }
@@ -149,6 +162,7 @@ class MStockBrokerServiceTest {
     }
     @Test void exitRetainsProductWhenTradingDisabledAndRequiresNetPosition() throws Exception {
         account.setTradingEnabled(false);trade.setBrokerExecutionProduct("NRML");
+        trade.setSource("awr");when(sourcePolicy.allows(2L,"awr","MStock")).thenReturn(false);
         var net=new JSONArray().put(new JSONObject().put("tradingsymbol",instrument.getTradingSymbol()).put("exchange","NFO").put("product","NRML").put("quantity",50));
         doReturn(ok(new JSONObject().put("net",net))).when(service).exchange(eq("GET"),eq("/portfolio/positions"),anyMap(),any());
         assertThat(service.placeExitOrder(trade,context,100).isSuccess()).isTrue();

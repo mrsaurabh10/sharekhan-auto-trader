@@ -17,6 +17,7 @@ import org.com.sharekhan.enums.Broker;
 import org.com.sharekhan.mstock.MStockSubmissionStore;
 import org.com.sharekhan.repository.*;
 import org.com.sharekhan.service.MStockInstrumentResolver;
+import org.com.sharekhan.service.SourceBrokerPolicy;
 import org.com.sharekhan.util.*;
 import org.json.*;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -32,6 +33,7 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
     private final MStockInstrumentRepository master;
     private final BrokerCredentialsRepository accounts;
     private final MStockSubmissionStore submissions;
+    private final SourceBrokerPolicy sourceBrokerPolicy;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
     private String baseUrl = "https://api.mstock.trade/openapi/typea";
 
@@ -84,6 +86,8 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
             validationStage="MSTOCK_ACCOUNT_OR_SESSION_UNAVAILABLE";
             session = session(trade, context);
             if (!exit && !session.entryEnabled()) return rejected("MSTOCK_TRADING_DISABLED",price);
+            if (!exit && !sourceBrokerPolicy.allows(trade.getAppUserId(), trade.getSource(), "MStock"))
+                return rejected("MSTOCK_SOURCE_DISABLED", price);
             validationStage="MSTOCK_EXACT_CONTRACT_UNAVAILABLE";
             instrument = instrument(trade);
             validationStage="MSTOCK_CONTRACT_QUANTITY_INVALID";
@@ -227,6 +231,8 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
         try {
             rejectManagedProduct(trade);
             var session = session(trade, context);
+            if (!sourceBrokerPolicy.allows(trade.getAppUserId(), trade.getSource(), "MStock"))
+                return rejected("MSTOCK_SOURCE_DISABLED", price);
             var row = lookup(trade, session, orderId);
             if (row == null || terminal(row)) return rejected("mStock order is unavailable or terminal", price);
             var instrument = instrument(trade); validatePrice(price, instrument);

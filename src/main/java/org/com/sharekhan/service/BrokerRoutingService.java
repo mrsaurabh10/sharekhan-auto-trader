@@ -25,8 +25,15 @@ public class BrokerRoutingService {
     private static final String ROUTING_SELECTED = "SELECTED";
 
     private final BrokerCredentialsRepository brokerCredentialsRepository;
+    private final SourceBrokerPolicy sourceBrokerPolicy;
 
     public List<BrokerCredentialsEntity> resolveFanOutTargets(TriggerRequest request) {
+        return resolveUnfilteredTargets(request).stream()
+                .filter(c -> sourceBrokerPolicy.allows(c.getAppUserId(), request.getSource(), c.getBrokerName()))
+                .toList();
+    }
+
+    private List<BrokerCredentialsEntity> resolveUnfilteredTargets(TriggerRequest request) {
         if (request == null) {
             return List.of();
         }

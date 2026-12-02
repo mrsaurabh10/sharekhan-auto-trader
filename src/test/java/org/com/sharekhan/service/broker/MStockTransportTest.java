@@ -20,7 +20,7 @@ class MStockTransportTest {
             exchange.sendResponseHeaders(200,response.length);try(var out=exchange.getResponseBody()){out.write(response);}
         });server.start();
         try {
-            var service=new MStockBrokerService(null,null,null,null,null,null);
+            var service=new MStockBrokerService(null,null,null,null,null,null,null);
             ReflectionTestUtils.setField(service,"baseUrl","http://127.0.0.1:"+server.getAddress().getPort());
             var session=new MStockBrokerService.Session("test-token","test-key",true);
             for(String verb:new String[]{"POST","PUT","DELETE","GET"}) {

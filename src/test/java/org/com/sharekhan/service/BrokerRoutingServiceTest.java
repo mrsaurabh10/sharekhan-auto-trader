@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.*;
 
 class BrokerRoutingServiceTest {
 
@@ -19,7 +20,7 @@ class BrokerRoutingServiceTest {
         BrokerCredentialsEntity sharekhan = credential(1L, 10L, Broker.SHAREKHAN, true, null, null);
         BrokerCredentialsEntity disabledMstock = credential(2L, 10L, Broker.MSTOCK, true, null, null);
         BrokerCredentialsEntity enabledMstock = credential(3L, 11L, Broker.MSTOCK, true, true, null);
-        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(sharekhan, disabledMstock, enabledMstock)));
+        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(sharekhan, disabledMstock, enabledMstock)), allowAll());
 
         List<BrokerCredentialsEntity> targets = service.resolveFanOutTargets(new TriggerRequest());
 
@@ -31,7 +32,7 @@ class BrokerRoutingServiceTest {
         BrokerCredentialsEntity mstock = credential(7L, 10L, Broker.MSTOCK, true, null, null);
         TriggerRequest request = new TriggerRequest();
         request.setTargetBrokerCredentialsIds(List.of(7L));
-        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(mstock)));
+        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(mstock)), allowAll());
 
         List<BrokerCredentialsEntity> targets = service.resolveFanOutTargets(request);
 
@@ -44,7 +45,7 @@ class BrokerRoutingServiceTest {
         TriggerRequest request = new TriggerRequest();
         request.setRoutingMode("SELECTED");
         request.setBrokerName(Broker.MSTOCK.getDisplayName());
-        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(mstock)));
+        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(mstock)), allowAll());
 
         List<BrokerCredentialsEntity> targets = service.resolveFanOutTargets(request);
 
@@ -58,11 +59,32 @@ class BrokerRoutingServiceTest {
         TriggerRequest request = new TriggerRequest();
         request.setRoutingMode("DEFAULT");
         request.setUserId(10L);
-        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(sharekhan, mstock)));
+        BrokerRoutingService service = new BrokerRoutingService(repository(List.of(sharekhan, mstock)), allowAll());
 
         List<BrokerCredentialsEntity> targets = service.resolveFanOutTargets(request);
 
         assertEquals(List.of(2L), targets.stream().map(BrokerCredentialsEntity::getId).toList());
+    }
+
+    private static SourceBrokerPolicy allowAll() {
+        var policy = mock(SourceBrokerPolicy.class);
+        when(policy.allows(any(), any(), any())).thenReturn(true);
+        return policy;
+    }
+
+    @Test
+    void sourceDenyAppliesToFanOutAndExplicitAccountWithoutFallback() {
+        var sharekhan=credential(1L,10L,Broker.SHAREKHAN,true,true,null);
+        var mstock=credential(2L,10L,Broker.MSTOCK,true,true,true);
+        var policy=allowAll();
+        when(policy.allows(10L,"awr","MStock")).thenReturn(false);
+        var service=new BrokerRoutingService(repository(List.of(sharekhan,mstock)),policy);
+        var request=new TriggerRequest();request.setSource("awr");
+        assertEquals(List.of(1L),service.resolveFanOutTargets(request).stream().map(BrokerCredentialsEntity::getId).toList());
+        request.setBrokerCredentialsId(2L);
+        assertEquals(List.of(),service.resolveFanOutTargets(request));
+        request.setBrokerCredentialsId(null);request.setRoutingMode("DEFAULT");request.setUserId(10L);
+        assertEquals(List.of(),service.resolveFanOutTargets(request));
     }
 
     private static BrokerCredentialsEntity credential(Long id,
