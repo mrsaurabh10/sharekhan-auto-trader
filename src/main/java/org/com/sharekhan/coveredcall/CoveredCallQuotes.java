@@ -22,23 +22,42 @@ public class CoveredCallQuotes {
   private final QuoteCacheService cache;
   private final WebSocketSubscriptionService feeds;
   private final Clock clock;
+  private final org.com.sharekhan.service.ShoonyaQuoteService shoonya;
+
+  private record Key(
+      Integer code,
+      String exchange,
+      String symbol,
+      String expiry,
+      String side,
+      Double strike,
+      Integer lotSize) {}
+
+  private record Attempt(Instant at, Price price) {}
+
+  private final Map<Key, Attempt> fallback = new HashMap<>();
   private final Map<String, Instant> leases = new HashMap<>();
 
   @Autowired
   public CoveredCallQuotes(
-      ScriptMasterRepository scripts, QuoteCacheService cache, WebSocketSubscriptionService feeds) {
-    this(scripts, cache, feeds, Clock.systemUTC());
+      ScriptMasterRepository scripts,
+      QuoteCacheService cache,
+      WebSocketSubscriptionService feeds,
+      org.com.sharekhan.service.ShoonyaQuoteService shoonya) {
+    this(scripts, cache, feeds, shoonya, Clock.systemUTC());
   }
 
   CoveredCallQuotes(
       ScriptMasterRepository scripts,
       QuoteCacheService cache,
       WebSocketSubscriptionService feeds,
+      org.com.sharekhan.service.ShoonyaQuoteService shoonya,
       Clock clock) {
     this.scripts = scripts;
     this.cache = cache;
     this.feeds = feeds;
     this.clock = clock;
+    this.shoonya = shoonya;
   }
 
   public record Price(
@@ -90,6 +109,9 @@ public class CoveredCallQuotes {
     var now = clock.instant();
     var stockPrice = price(stock, now);
     var callPrice = call == null ? null : price(call, now);
+    now = clock.instant();
+    stockPrice = observed(stockPrice, now);
+    if (callPrice != null) callPrice = observed(callPrice, now);
     Integer size = call == null ? null : call.getLotSize();
     Long units = size == null ? null : CoveredCallRules.units(lots, size);
     return new Market(
@@ -121,6 +143,78 @@ public class CoveredCallQuotes {
   }
 
   private Price price(ScriptMasterEntity s, Instant now) {
+    var primary = websocketPrice(s, now);
+    if (primary.ltpFresh() && primary.bookFresh()) return primary;
+    var other = fallback(s, now);
+    if (other == null) return primary;
+    Price ltp = primary.ltpFresh() ? primary : other.ltpFresh() ? other : primary;
+    Price book = primary.bookFresh() ? primary : other.bookFresh() ? other : primary;
+    return new Price(
+        s.getScripCode(),
+        ltp.ltp(),
+        ltp.ltpAt(),
+        ltp.ltpFresh(),
+        book.bid(),
+        book.ask(),
+        book.bidQuantity(),
+        book.askQuantity(),
+        book.bookAt(),
+        book.bookFresh());
+  }
+
+  private Price fallback(ScriptMasterEntity s, Instant now) {
+    var key =
+        new Key(
+            s.getScripCode(),
+            s.getExchange(),
+            s.getTradingSymbol(),
+            s.getExpiry(),
+            s.getOptionType(),
+            s.getStrikePrice(),
+            s.getLotSize());
+    var previous = fallback.get(key);
+    if (previous != null
+        && !previous.at().isAfter(now)
+        && previous.at().plusSeconds(2).isAfter(now))
+      return previous.price() != null && recent(previous.price().bookAt(), now)
+          ? previous.price()
+          : null;
+    if (fallback.size() >= 256 && !fallback.containsKey(key)) return null;
+    fallback.put(key, new Attempt(now, null));
+    try {
+      var exact = shoonya.getExactQuote(s).orElse(null);
+      now = clock.instant();
+      String expected = "NC".equals(s.getExchange()) ? "NSE" : "NFO";
+      if (exact == null
+          || !expected.equals(exact.exchange())
+          || exact.quote() == null
+          || !exact.quote().hasConfirmedIdentity()
+          || !recent(exact.providerSnapshotAt(), now)
+          || !recent(exact.receivedAt(), now)
+          || (exact.providerUpdatedAt() != null && exact.providerUpdatedAt().isAfter(now)))
+        return null;
+      var q = exact.quote();
+      boolean book = positive(q.bestBid()) && positive(q.bestAsk()) && q.bestBid() <= q.bestAsk();
+      var price =
+          new Price(
+              s.getScripCode(),
+              positive(q.lastPrice()) ? q.lastPrice() : null,
+              exact.providerSnapshotAt(),
+              positive(q.lastPrice()),
+              book ? q.bestBid() : null,
+              book ? q.bestAsk() : null,
+              book ? quantity(q.bidQuantity()) : null,
+              book ? quantity(q.askQuantity()) : null,
+              exact.providerSnapshotAt(),
+              book);
+      fallback.put(key, new Attempt(clock.instant(), price));
+      return price;
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  private Price websocketPrice(ScriptMasterEntity s, Instant now) {
     var q = cache.getSharekhanSnapshot(s.getScripCode()).orElse(null);
     if (q == null || !Objects.equals(q.getScripCode(), s.getScripCode()))
       return new Price(s.getScripCode(), null, null, false, null, null, null, null, null, false);
@@ -151,6 +245,20 @@ public class CoveredCallQuotes {
         book ? quantity(q.getAskQuantity()) : null,
         book ? q.getLastBookAt() : null,
         book && recent(q.getLastBookAt(), now));
+  }
+
+  private static Price observed(Price p, Instant now) {
+    return new Price(
+        p.scripCode(),
+        p.ltp(),
+        p.ltpAt(),
+        p.ltpFresh() && recent(p.ltpAt(), now),
+        p.bid(),
+        p.ask(),
+        p.bidQuantity(),
+        p.askQuantity(),
+        p.bookAt(),
+        p.bookFresh() && recent(p.bookAt(), now));
   }
 
   private static Double quantity(Double value) {
@@ -184,6 +292,7 @@ public class CoveredCallQuotes {
   @Scheduled(fixedDelay = 5000)
   public synchronized void expire() {
     var now = clock.instant();
+    fallback.entrySet().removeIf(e -> !e.getValue().at().plusSeconds(20).isAfter(now));
     for (var i = leases.entrySet().iterator(); i.hasNext(); ) {
       var e = i.next();
       if (!e.getValue().isAfter(now)) {
@@ -197,6 +306,7 @@ public class CoveredCallQuotes {
   public synchronized void close() {
     for (String owner : leases.keySet()) feeds.releaseFullFeed(owner);
     leases.clear();
+    fallback.clear();
   }
 
   private static ResponseStatusException bad(String message) {

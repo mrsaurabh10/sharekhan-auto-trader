@@ -31,8 +31,10 @@ class CoveredCallQuotesTest {
   ScriptMasterRepository scripts = mock(ScriptMasterRepository.class);
   QuoteCacheService cache = mock(QuoteCacheService.class);
   WebSocketSubscriptionService feeds = mock(WebSocketSubscriptionService.class);
+  org.com.sharekhan.service.ShoonyaQuoteService shoonya =
+      mock(org.com.sharekhan.service.ShoonyaQuoteService.class);
   MutableClock clock = new MutableClock();
-  CoveredCallQuotes service = new CoveredCallQuotes(scripts, cache, feeds, clock);
+  CoveredCallQuotes service = new CoveredCallQuotes(scripts, cache, feeds, shoonya, clock);
   ScriptMasterEntity call;
 
   @BeforeEach
@@ -193,5 +195,119 @@ class CoveredCallQuotesTest {
     assertThatThrownBy(() -> service.read(11, 22, 1)).isInstanceOf(RuntimeException.class);
     assertThatThrownBy(() -> service.read(11, 22, 0)).isInstanceOf(RuntimeException.class);
     verifyNoInteractions(feeds, cache);
+  }
+
+  @Test
+  void freshSnapshotsDoNotFetchFallback() {
+    service.read(11, 22, 1);
+    verifyNoInteractions(shoonya);
+  }
+
+  @Test
+  void quietWebsocketUsesVerifiedCurrentSnapshotWithoutInventingLtp() {
+    when(cache.getSharekhanSnapshot(22))
+        .thenReturn(
+            Optional.of(
+                quote(
+                    22,
+                    "NF",
+                    58,
+                    57.1,
+                    57.5,
+                    350,
+                    clock.at.minusSeconds(20),
+                    clock.at.minusSeconds(20))));
+    var q =
+        new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+            "POLICYBZR29DEC26C1180",
+            "T22",
+            "POLICYBZR29DEC26C1180",
+            "T22",
+            59d,
+            58.5,
+            59.5,
+            350d,
+            700d);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NFO", clock.at, clock.at.minusSeconds(60), clock.at)));
+    var r = service.read(11, 22, 1);
+    assertThat(r.call().ltp()).isEqualTo(59);
+    assertThat(r.call().bid()).isEqualTo(58.5);
+    assertThat(r.premiumAtLtpPerLot()).isEqualByComparingTo("20650");
+    assertThat(r.premiumAtBidPerLot()).isEqualByComparingTo("20475");
+    service.read(11, 22, 1);
+    verify(shoonya, times(1)).getExactQuote(call);
+  }
+
+  @Test
+  void staleWrongIdentityOrWrongExchangeFallbackCannotRefreshPrices() {
+    when(cache.getSharekhanSnapshot(22)).thenReturn(Optional.empty());
+    var q =
+        new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+            "EXPECTED", "T22", "WRONG", "T99", 59d, 58.5, 59.5);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NFO", clock.at, clock.at, clock.at)));
+    assertThat(service.read(11, 22, 1).call().ltp()).isNull();
+    clock.at = clock.at.plusSeconds(3);
+    q =
+        new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+            "EXPECTED", "T22", "EXPECTED", "T22", 59d, 58.5, 59.5);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NFO", clock.at, clock.at, clock.at.minusSeconds(20))));
+    assertThat(service.read(11, 22, 1).call().ltpFresh()).isFalse();
+    clock.at = clock.at.plusSeconds(3);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NSE", clock.at, clock.at, clock.at)));
+    assertThat(service.read(11, 22, 1).call().ltp()).isNull();
+  }
+
+  @Test
+  void cachedFallbackAgesOutWithoutTimestampRewriting() {
+    when(cache.getSharekhanSnapshot(22)).thenReturn(Optional.empty());
+    var q =
+        new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+            "EXPECTED", "T22", "EXPECTED", "T22", 59d, 58.5, 59.5);
+    var at = clock.at.minusSeconds(4);
+    when(shoonya.getExactQuote(call))
+        .thenReturn(
+            Optional.of(
+                new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                    q, "NFO", clock.at, at, at)));
+    assertThat(service.read(11, 22, 1).call().ltpFresh()).isTrue();
+    clock.at = clock.at.plusMillis(1500);
+    assertThat(service.read(11, 22, 1).premiumAtBidPerLot()).isNull();
+    verify(shoonya, times(1)).getExactQuote(call);
+  }
+
+  @Test
+  void slowFallbackCannotLeaveTheEarlierStockSnapshotMarkedFresh() {
+    when(cache.getSharekhanSnapshot(22)).thenReturn(Optional.empty());
+    when(shoonya.getExactQuote(call))
+        .thenAnswer(
+            i -> {
+              clock.at = clock.at.plusSeconds(10);
+              var q =
+                  new org.com.sharekhan.service.ShoonyaQuoteService.LiveQuote(
+                      "EXPECTED", "T22", "EXPECTED", "T22", 59d, 58.5, 59.5);
+              return Optional.of(
+                  new org.com.sharekhan.service.ShoonyaQuoteService.ExactQuote(
+                      q, "NFO", clock.at, clock.at, clock.at));
+            });
+    var result = service.read(11, 22, 1);
+    assertThat(result.stock().ltpFresh()).isFalse();
+    assertThat(result.call().ltpFresh()).isTrue();
+    assertThat(result.checkedAt()).isEqualTo(clock.at);
   }
 }
