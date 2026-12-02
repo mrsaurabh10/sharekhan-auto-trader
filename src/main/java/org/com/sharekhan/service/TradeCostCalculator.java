@@ -60,6 +60,19 @@ public class TradeCostCalculator {
             return null;
         }
 
+        return calculateCharges(trade, entryPrice, exitPrice, grossPnlOverride, null);
+    }
+
+    /** Pure display estimate with an explicit account tariff; execution calculations retain their existing model. */
+    static TradeCharges calculateWithOrderBrokerage(TriggeredTradeSetupEntity trade, BigDecimal perOrder) {
+        if (calculateCharges(trade) == null) return null;
+        double entry = trade.getActualEntryPrice() != null ? trade.getActualEntryPrice() : trade.getEntryPrice();
+        // Derive the account display P&L from fills: legacy stored P&L can contain integer truncation.
+        return calculateCharges(trade, entry, trade.getExitPrice(), null, perOrder);
+    }
+
+    private static TradeCharges calculateCharges(TriggeredTradeSetupEntity trade, double entryPrice,
+                                                 double exitPrice, Double grossPnlOverride, BigDecimal perOrder) {
         BigDecimal quantity = BigDecimal.valueOf(trade.getQuantity());
         BigDecimal buyPremium = BigDecimal.valueOf(TradeSide.isShort(trade) ? exitPrice : entryPrice).multiply(quantity);
         BigDecimal sellPremium = BigDecimal.valueOf(TradeSide.isShort(trade) ? entryPrice : exitPrice).multiply(quantity);
@@ -67,15 +80,21 @@ public class TradeCostCalculator {
 
         boolean cash = isCashEquity(trade);
         BigDecimal brokerage = cash ? cashBrokerage(trade, entryPrice, exitPrice)
+                : perOrder != null ? optionOrderBrokerage(trade, perOrder)
                 : BROKERAGE_PER_LOT_PER_SIDE.multiply(BigDecimal.valueOf(resolveLots(trade))).multiply(BigDecimal.valueOf(2));
         boolean intradayCash = cash && isIntradayCash(trade);
         boolean exercised = !cash && isExercised(trade);
         BigDecimal stt = cash ? (intradayCash ? sellPremium.multiply(new BigDecimal("0.00025"))
                 : turnover.multiply(new BigDecimal("0.001")))
-                : sellPremium.multiply(exercised ? EXERCISED_STT_RATE : SELL_STT_RATE);
+                : sellPremium.multiply(perOrder != null && !exercised ? new BigDecimal("0.0015")
+                    : exercised ? EXERCISED_STT_RATE : SELL_STT_RATE);
         // Cash reference tariff, including its published IPFT contribution in this component.
+        // Option order model: standard NSE premium charges and BSE SENSEX/BANKEX reference charges.
+        // STT change: https://nsearchives.nseindia.com/content/circulars/FATAX73524.pdf
         BigDecimal exchangeRate = cash ? (isBse(trade) ? new BigDecimal("0.0000375")
-                : new BigDecimal("0.000030700")) : EXCHANGE_TRANSACTION_RATE;
+                : new BigDecimal("0.000030700")) : perOrder != null
+                ? new BigDecimal("BF".equalsIgnoreCase(trade.getExchange()) ? "0.000325" : "0.0003553")
+                : EXCHANGE_TRANSACTION_RATE;
         BigDecimal exchangeTransactionCharges = turnover.multiply(exchangeRate);
         BigDecimal stampCharges = buyPremium.multiply(cash && !intradayCash ? new BigDecimal("0.00015") : STAMP_DUTY_RATE);
         BigDecimal sebiTransactionFees = turnover.multiply(SEBI_TRANSACTION_RATE);
@@ -182,6 +201,17 @@ public class TradeCostCalculator {
         BigDecimal entryCharge = cashOrderBrokerage(BigDecimal.valueOf(entry).multiply(BigDecimal.valueOf(entryShares)))
                 .multiply(BigDecimal.valueOf(shares)).divide(BigDecimal.valueOf(entryShares), 12, RoundingMode.HALF_UP);
         return entryCharge.add(cashOrderBrokerage(BigDecimal.valueOf(exit).multiply(BigDecimal.valueOf(shares))));
+    }
+
+    private static BigDecimal optionOrderBrokerage(TriggeredTradeSetupEntity trade, BigDecimal perOrder) {
+        // One entry order funds all staged legs. Allocate its fee by lots; each leg has its own exit order.
+        BigDecimal entryShare = BigDecimal.ONE;
+        if (trade.getTargetOrderGroupId() != null && trade.getOriginalLots() != null
+                && trade.getOriginalLots() > 0 && trade.getLots() != null && trade.getLots() > 0) {
+            entryShare = BigDecimal.valueOf(trade.getLots()).divide(
+                    BigDecimal.valueOf(Math.max(trade.getLots(), trade.getOriginalLots())), 12, RoundingMode.HALF_UP);
+        }
+        return perOrder.multiply(BigDecimal.ONE.add(entryShare));
     }
 
     private static int resolveLots(TriggeredTradeSetupEntity trade) {

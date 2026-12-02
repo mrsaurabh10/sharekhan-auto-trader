@@ -45,12 +45,12 @@ public class PostgresUserBrokerStore {
                 INSERT INTO broker_credentials (
                     id, broker_name, customer_id, app_user_id, api_key, broker_username,
                     broker_password, client_code, totp_secret, secret_key, active,
-                    trading_enabled, default_for_orders)
+                    trading_enabled, default_for_orders, options_brokerage_per_order, options_brokerage_effective_from)
                 OVERRIDING SYSTEM VALUE
                 VALUES (
                     :id, :brokerName, :customerId, :appUserId, :apiKey, :brokerUsername,
                     :brokerPassword, :clientCode, :totpSecret, :secretKey, :active,
-                    :tradingEnabled, :defaultForOrders)
+                    :tradingEnabled, :defaultForOrders, :optionsBrokeragePerOrder, :optionsBrokerageEffectiveFrom)
                 ON CONFLICT (id) DO UPDATE SET
                     broker_name = EXCLUDED.broker_name,
                     customer_id = EXCLUDED.customer_id,
@@ -63,7 +63,9 @@ public class PostgresUserBrokerStore {
                     secret_key = EXCLUDED.secret_key,
                     active = EXCLUDED.active,
                     trading_enabled = EXCLUDED.trading_enabled,
-                    default_for_orders = EXCLUDED.default_for_orders
+                    default_for_orders = EXCLUDED.default_for_orders,
+                    options_brokerage_per_order = EXCLUDED.options_brokerage_per_order,
+                    options_brokerage_effective_from = EXCLUDED.options_brokerage_effective_from
                 """, credentials.stream().map(BeanPropertySqlParameterSource::new).toArray(SqlParameterSource[]::new));
     }
 

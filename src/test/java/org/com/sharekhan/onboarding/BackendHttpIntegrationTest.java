@@ -52,13 +52,13 @@ class BackendHttpIntegrationTest {
     @EntityScan(basePackages={"org.com.sharekhan.entity","org.com.sharekhan.onboarding"})
     @EnableJpaRepositories(basePackages={"org.com.sharekhan.repository","org.com.sharekhan.onboarding"})
     @Import({SecurityConfig.class, AccountController.class, OnboardingController.class, BrokerCatalogController.class,
-        DhanConnectionController.class, UserController.class, AuthController.class, LoginController.class, PortalController.class,
+        DhanConnectionController.class, UserController.class, AdminBrokerageController.class, AuthController.class, LoginController.class, PortalController.class,
         StrategyController.class, TradeTriggerController.class, TradeRequestController.class, OrderViewController.class,
         TradeAnalyticsController.class, AccountService.class, CurrentUserService.class, AdminUserDetailsService.class,
         UserConfigService.class, UserTradingAccess.class, BrokerConnectionService.class, BrokerCredentialsService.class,
         OnboardingStatusService.class, CryptoService.class, AccessTokenPersistenceService.class, PortalExceptionHandler.class,
         StrategyTemplateService.class, StrategySubscriptionService.class, StrategyEnrollmentService.class, NseMarketCalendar.class,
-        TradingRequestService.class, TradeCostCalculator.class, TradeAnalyticsService.class,
+        TradingRequestService.class, TradeCostCalculator.class, BrokerTradeCostService.class, TradeAnalyticsService.class, SharedMarketDecisions.class, SupertrendSimulatorPolicy.class,
         StrategyRunController.class, org.com.sharekhan.strategy.run.StrategyRunService.class,
         org.com.sharekhan.strategy.run.StrategyRunCoordinator.class})
     static class Backend {
@@ -99,6 +99,13 @@ class BackendHttpIntegrationTest {
     @MockBean AccountMailService mail;
     @MockBean SharekhanAuthProvider provider;
     @MockBean DhanAuthProvider dhan;
+    @MockBean MStockAuthProvider mstock;
+    @MockBean MoverStrategyEvaluationDispatcher moverDispatcher;
+    @MockBean TradeAuditService tradeAudit;
+    @MockBean SpotQuoteService spotQuotes;
+    @MockBean StrategySubscriptionLifecycleService lifecycle;
+    @MockBean org.com.sharekhan.strategy.batman.BatmanBooks batmanBooks;
+    @MockBean TradeAnalyticsPdfService pdfService;
     @MockBean TradeExecutionService engine;
     @MockBean TradeCloseService close;
     @MockBean TradingMessageService messages;
@@ -416,6 +423,47 @@ class BackendHttpIntegrationTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.run.status").value("CLOSED"));
         coordinator.evaluate(input,()->{throw new AssertionError("Closed instance must not evaluate again");});
         assertThat(runs.count()).isEqualTo(1);
+    }
+
+    @Test void brokerageSettingsRequireOwnerAndCsrfAndFlowIntoOrderAndAnalyticsEstimates() throws Exception {
+        var session = registerAndLogin(); long id = createBroker(session);
+        String settings = "{\"perOrder\":5,\"effectiveFrom\":\"2026-12-02\"}";
+        String url = "/api/user/brokers/" + id + "/brokerage";
+        mvc.perform(put(url).session(session).contentType("application/json").content(settings)).andExpect(status().isForbidden());
+        mvc.perform(put(url).with(user("unrelated-user")).with(csrf()).contentType("application/json").content(settings))
+            .andExpect(status().isForbidden());
+        for (String invalid : new String[]{"-1", "0.001", "10001", "null"}) {
+            mvc.perform(put(url).session(session).with(csrf()).contentType("application/json")
+                .content("{\"perOrder\":" + invalid + ",\"effectiveFrom\":\"2026-12-02\"}"))
+                .andExpect(status().isBadRequest());
+        }
+        mvc.perform(put(url).session(session).with(csrf()).contentType("application/json").content(settings)).andExpect(status().isOk());
+        assertThat(brokers.findById(id).orElseThrow().getOptionsBrokeragePerOrder()).isEqualByComparingTo("5");
+        mvc.perform(get("/api/user/brokers").session(session)).andExpect(jsonPath("$[0].optionsBrokeragePerOrder").value(5));
+        var trade = TriggeredTradeSetupEntity.builder().appUserId(brokers.findById(id).orElseThrow().getAppUserId())
+            .brokerCredentialsId(id).symbol("NIFTY").optionType("PE").exchange("NF").quantity(650L).lots(10)
+            .actualEntryPrice(340.75).exitPrice(344.90).pnl(2697.50).status(TriggeredTradeStatus.EXITED_SUCCESS)
+            .entryAt(LocalDateTime.of(2026,12,2,12,0)).exitedAt(LocalDateTime.of(2026,12,2,12,10))
+            .triggeredAt(LocalDateTime.of(2026,12,2,12,0)).build();
+        trades.saveAndFlush(trade);
+        when(engine.getRecentExecutionsForUser(eq(trade.getAppUserId()), any(), any(), eq("own"), any()))
+            .thenReturn(new PageImpl<>(List.of(trade)));
+        mvc.perform(get("/api/orders/executed").session(session))
+            .andExpect(jsonPath("$.content[0].brokerage").value(10)).andExpect(jsonPath("$.content[0].costEstimated").value(true));
+        mvc.perform(get("/api/analytics/trades?from=2026-12-02&to=2026-12-02").session(session))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.summary.brokerage").value(10));
+    }
+
+    @Test void adminBrokerageRouteRequiresAdminCsrfAndMatchingSelectedUser() throws Exception {
+        var session=registerAndLogin(); long id=createBroker(session);
+        long owner=brokers.findById(id).orElseThrow().getAppUserId();
+        String url="/admin/app-users/"+owner+"/brokers/"+id+"/brokerage";
+        String body="{\"perOrder\":5,\"effectiveFrom\":\"2026-12-02\"}";
+        mvc.perform(put(url).session(session).with(csrf()).contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(put(url).with(user("admin").roles("ADMIN")).contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(put("/admin/app-users/"+(owner+1)+"/brokers/"+id+"/brokerage").with(user("admin").roles("ADMIN")).with(csrf()).contentType("application/json").content(body)).andExpect(status().isForbidden());
+        mvc.perform(put(url).with(user("admin").roles("ADMIN")).with(csrf()).contentType("application/json").content(body)).andExpect(status().isOk());
+        assertThat(brokers.findById(id).orElseThrow().getOptionsBrokeragePerOrder()).isEqualByComparingTo("5");
     }
 
     private MockHttpSession registerAndLogin() throws Exception {

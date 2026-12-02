@@ -27,7 +27,7 @@ class MonitoringSnapshotServiceTest {
             .status(TriggeredTradeStatus.EXITED_SUCCESS).build();
         when(repository.findByStatusIn(any())).thenReturn(List.of());
         when(repository.findByStatusAndExitedAtBetweenOrderByExitedAtAsc(eq(TriggeredTradeStatus.EXITED_SUCCESS),any(),any())).thenReturn(List.of(trade));
-        var row=new MonitoringSnapshotService(repository,cache).snapshot().closedToday().getFirst();
+        var row=new MonitoringSnapshotService(new BrokerTradeCostService(null), repository,cache).snapshot().closedToday().getFirst();
         org.assertj.core.api.Assertions.assertThat(row.tradeCost()).isLessThan(100d);
         org.assertj.core.api.Assertions.assertThat(row.effectivePnl()).isGreaterThan(-1300d);
         assertEquals(-17097.03,trade.getEffectivePnl());assertEquals(15969.08,trade.getTradeCost());
@@ -55,7 +55,7 @@ class MonitoringSnapshotServiceTest {
         when(cache.getLtp(202)).thenReturn(22500.0);
         when(cache.getObservedAt(101)).thenReturn(LocalDateTime.of(2026, 7, 7, 10, 0));
 
-        MonitoringSnapshotResponse response = new MonitoringSnapshotService(repository, cache).snapshot();
+        MonitoringSnapshotResponse response = new MonitoringSnapshotService(new BrokerTradeCostService(null), repository, cache).snapshot();
 
         assertEquals(1, response.activeTrades().size());
         assertEquals(42L, response.activeTrades().get(0).id());

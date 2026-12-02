@@ -19,6 +19,13 @@ public class BrokerCredentialsEntity {
     @Column(name = "broker_name", nullable = false)
     private String brokerName;
 
+    // Null keeps the existing reference model. mStock's observed account plan defaults to Rs 5/order.
+    @Column(name = "options_brokerage_per_order", precision = 12, scale = 2)
+    private java.math.BigDecimal optionsBrokeragePerOrder;
+
+    @Column(name = "options_brokerage_effective_from")
+    private java.time.LocalDate optionsBrokerageEffectiveFrom;
+
     @Column(name = "customer_id", nullable = true)
     private Long customerId;
 

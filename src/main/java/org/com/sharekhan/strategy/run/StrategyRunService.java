@@ -31,6 +31,8 @@ public class StrategyRunService {
                               TradeExecutionService execution,StrategySubscriptionService subscriptions) {
         this.runs=runs;this.trades=trades;this.requests=requests;this.execution=execution;this.subscriptions=subscriptions;
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private BrokerTradeCostService brokerCosts;
     public record Pnl(BigDecimal realizedGross,BigDecimal openGross,BigDecimal totalGross,BigDecimal estimatedCosts,
                       BigDecimal estimatedNet,boolean marksFresh,int openPositions) { }
     public record View(StrategyRun run,Pnl pnl,List<TriggeredTradeSetupEntity> positions,int requests,String pnlBasis) { }
@@ -40,8 +42,8 @@ public class StrategyRunService {
         return selected.map(this::view);
     }
     public View view(StrategyRun run) {
-        var members=members(run);
-        var values=pnl(members,Instant.now());
+        var members=members(run).stream().map(t -> brokerCosts != null ? brokerCosts.costView(t) : t).toList();
+        var values=pnl(members,Instant.now(),true);
         boolean averaging=org.com.sharekhan.strategy.mcx.NaturalGasAveragingStrategy.TEMPLATE.equalsIgnoreCase(run.getTemplateId());
         if(averaging && values.marksFresh() && values.totalGross()!=null && members.stream().allMatch(t->t.getTradeCost()==null || (Double.isFinite(t.getTradeCost()) && t.getTradeCost()>=0))) {
             double reserve=members.stream().filter(t->t.getActualEntryPrice()!=null && t.getQuantity()!=null && t.getQuantity()>0)
@@ -51,7 +53,7 @@ public class StrategyRunService {
             values=new Pnl(values.realizedGross(),values.openGross(),values.totalGross(),costs,money(values.totalGross().subtract(costs)),true,values.openPositions());
         }
         if(!entriesResolved(run)) values=new Pnl(values.realizedGross(),null,null,null,null,false,values.openPositions());
-        return new View(run,values,members.stream().map(TradeCostCalculator::cashCostView).toList(),requests.findByStrategyRunId(run.getId()).size(),averaging
+        return new View(run,values,members.stream().map(t -> brokerCosts != null ? brokerCosts.costView(t) : TradeCostCalculator.cashCostView(t)).toList(),requests.findByStrategyRunId(run.getId()).size(),averaging
                 ?"PAPER_NET_INR; ₹100 roundtrip cost reserve per filled lot or higher recorded costs; not verified MCX brokerage"
                 :"GROSS_INR; net includes estimated app charges, not broker-reconciled fees");
     }
@@ -174,6 +176,9 @@ public class StrategyRunService {
         }
     }
     public Pnl pnl(List<TriggeredTradeSetupEntity> members,Instant now) {
+        return pnl(members, now, false);
+    }
+    private Pnl pnl(List<TriggeredTradeSetupEntity> members, Instant now, boolean displayEstimate) {
         BigDecimal realized=BigDecimal.ZERO,open=BigDecimal.ZERO,costs=BigDecimal.ZERO;
         boolean fresh=true,costsKnown=true;int count=0;List<Instant> quoteTimes=new ArrayList<>();
         for(var trade:members) {
@@ -193,14 +198,18 @@ public class StrategyRunService {
             }
             var value=BigDecimal.valueOf(price).subtract(BigDecimal.valueOf(trade.getActualEntryPrice())).multiply(BigDecimal.valueOf(trade.getQuantity())).multiply(BigDecimal.valueOf(sellSide(trade)?-1:1));
             if(closed) realized=realized.add(trade.getPnl()!=null && Double.isFinite(trade.getPnl())?BigDecimal.valueOf(trade.getPnl()):value);else open=open.add(value);
-            if(sellSide(trade) && !TradeCostCalculator.isCashEquity(trade)) {costsKnown=false;continue;}
             if ("MX".equalsIgnoreCase(trade.getExchange())) {costsKnown=false;continue;} // Equity fee constants are not MCX charges.
             var estimate=TriggeredTradeSetupEntity.builder().actualEntryPrice(trade.getActualEntryPrice()).exitPrice(price)
                     .quantity(trade.getQuantity()).lots(trade.getLots()).originalLots(trade.getOriginalLots())
                     .targetOrderGroupId(trade.getTargetOrderGroupId()).exchange(trade.getExchange()).optionType(trade.getOptionType())
-                    .entryAction(trade.getEntryAction()).source(trade.getSource()).intraday(trade.getIntraday()).pnl(value.doubleValue()).build();
-            var charges=TradeCostCalculator.calculateCharges(estimate);
-            if(charges==null) costsKnown=false;else costs=costs.add(BigDecimal.valueOf(closed && !TradeCostCalculator.isCashEquity(trade) && trade.getTradeCost()!=null && Double.isFinite(trade.getTradeCost())?trade.getTradeCost():charges.totalTradeCost()));
+                    .entryAction(trade.getEntryAction()).source(trade.getSource()).intraday(trade.getIntraday())
+                    .brokerCredentialsId(trade.getBrokerCredentialsId()).entryAt(trade.getEntryAt()).triggeredAt(trade.getTriggeredAt())
+                    .exitReason(trade.getExitReason()).pnl(value.doubleValue()).build();
+            var accountEstimate=displayEstimate && brokerCosts != null ? brokerCosts.estimate(estimate) : null;
+            boolean accountTariff=accountEstimate != null && accountEstimate.accountTariff();
+            if(!accountTariff && sellSide(trade) && !TradeCostCalculator.isCashEquity(trade)) {costsKnown=false;continue;}
+            var charges=accountEstimate != null ? accountEstimate.charges() : TradeCostCalculator.calculateCharges(estimate);
+            if(charges==null) costsKnown=false;else costs=costs.add(BigDecimal.valueOf(!accountTariff && closed && !TradeCostCalculator.isCashEquity(trade) && trade.getTradeCost()!=null && Double.isFinite(trade.getTradeCost())?trade.getTradeCost():charges.totalTradeCost()));
         }
         if(quoteTimes.size()>1 && Duration.between(Collections.min(quoteTimes),Collections.max(quoteTimes)).compareTo(Duration.ofSeconds(2))>0) fresh=false;
         var total=fresh?realized.add(open):null;

@@ -28,6 +28,9 @@ class TradeAnalyticsServiceTest {
     @Mock
     private BacktestReplayResultRepository backtestResultRepository;
 
+    @org.mockito.Spy
+    private BrokerTradeCostService tradeCostCalculator = new BrokerTradeCostService(null);
+
     @InjectMocks
     private TradeAnalyticsService service;
 

@@ -64,6 +64,8 @@ public class UserController {
                     Map<String, Object> row = new HashMap<>();
                     row.put("id", b.getId());
                     row.put("brokerName", value(b.getBrokerName()));
+                    row.put("optionsBrokeragePerOrder", org.com.sharekhan.service.BrokerTradeCostService.perOrder(b));
+                    row.put("optionsBrokerageEffectiveFrom", org.com.sharekhan.service.BrokerTradeCostService.effectiveFrom(b));
                     row.put("customerId", b.getCustomerId());
                     row.put("appUserId", b.getAppUserId());
                     row.put("clientCode", safeDecrypt(b.getClientCode()));
@@ -80,6 +82,15 @@ public class UserController {
                 })
                 .collect(Collectors.toList());
         return ResponseEntity.ok(list);
+    }
+
+    @PutMapping("/brokers/{id}/brokerage")
+    @Transactional
+    public ResponseEntity<?> updateBrokerage(@PathVariable Long id, @RequestBody org.com.sharekhan.dto.BrokerageSettings input) {
+        var broker = tradingAccess.owned(id);
+        input.applyTo(broker);
+        brokerCredentialsRepository.save(broker);
+        return ResponseEntity.ok(Map.of("message", "Option brokerage estimate settings saved"));
     }
 
     @PostMapping("/brokers")

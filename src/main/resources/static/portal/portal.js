@@ -91,6 +91,22 @@
     state.brokers.forEach(b => {
       const card = node('article', null, 'card'); const title = node('div',null,'row'); title.append(node('h2', brokerLabel(b)), badge(b.connected ? 'CONNECTED' : 'NOT CONNECTED', b.connected)); card.append(title);
       card.append(node('p', b.connected ? 'Session verified until ' + new Date(b.verifiedUntil).toLocaleString('en-IN') : 'Credentials saved. Verify your connection to continue.', 'muted'));
+      const fees = node('form', null, 'form-grid');
+      const feeLabel = node('label', 'Option brokerage per executed order (₹)');
+      const fee = node('input'); fee.type = 'number'; fee.min = '0'; fee.max = '10000'; fee.step = '0.01'; fee.required = true;
+      fee.setAttribute('aria-label', 'Option brokerage per executed order in rupees for ' + brokerLabel(b));
+      fee.value = b.optionsBrokeragePerOrder == null ? '' : b.optionsBrokeragePerOrder;
+      const dateLabel = node('label', 'Apply to entries from');
+      const feeDate = node('input'); feeDate.type = 'date'; feeDate.min = '2026-12-02'; feeDate.required = true;
+      feeDate.setAttribute('aria-label', 'Brokerage effective date for ' + brokerLabel(b));
+      feeDate.value = b.optionsBrokerageEffectiveFrom || '2026-12-02';
+      feeLabel.append(fee); dateLabel.append(feeDate); fees.append(feeLabel, dateLabel);
+      const saveFees = node('button', 'Save brokerage', 'secondary'); saveFees.type = 'submit'; fees.append(saveFees);
+      fees.addEventListener('submit', event => { event.preventDefault(); busy(saveFees, async () => {
+        const result = await api('/api/user/brokers/' + b.id + '/brokerage', 'PUT', {perOrder: Number(fee.value), effectiveFrom: feeDate.value});
+        notify(result.message); await loadBrokers(); await loadOrders();
+      }); });
+      card.append(fees, node('p', 'NSE/BSE option square-off estimates: one fee per entry and exit order, shared entry fees allocated across target legs. Taxes are additional. Contract note totals may differ through rounding. ' + (b.optionsBrokeragePerOrder == null ? 'Existing reference model applies until you save a tariff.' : ''), 'muted'));
       card.append(badge(b.tradingEnabled ? 'NEW TRADING ENABLED' : 'NEW TRADING DISABLED', b.tradingEnabled));
       const actions = node('div',null,'actions');
       if (b.brokerName !== 'Dhan' || b.hasTotpSecret) actions.append(button(b.brokerName === 'Dhan' ? 'Generate token with TOTP' : b.connected ? 'Reconnect' : 'Verify connection', async () => {
@@ -411,13 +427,13 @@
     const params=new URLSearchParams([...new FormData($('#analyticsForm'))].filter(([,v])=>v!==''));
     const data=await api('/api/analytics/trades?'+params.toString());
     const summary=data.summary || {}; const cards=$('#analyticsSummary');cards.replaceChildren();
-    for (const [label,value,financial] of [['Net realized P&L',summary.effectiveRealizedPnl,true],['Gross realized P&L',summary.realizedPnl,true],['Trading costs',summary.totalTradeCost,true],['Closed trades',summary.totalClosedTrades,false],['Win rate',summary.winRate == null ? '—' : summary.winRate.toFixed(1)+'%',false],['Open positions',summary.openTrades,false]]) {
+    for (const [label,value,financial] of [['Est. net realized P&L',summary.effectiveRealizedPnl,true],['Gross realized P&L',summary.realizedPnl,true],['Est. trading costs',summary.totalTradeCost,true],['Closed trades',summary.totalClosedTrades,false],['Win rate',summary.winRate == null ? '—' : summary.winRate.toFixed(1)+'%',false],['Open positions',summary.openTrades,false]]) {
       const card=node('div',null,'card metric-card');card.append(node('div',label,'stat-label'));
       const amount=node('div',financial ? money(value) : value == null ? '—' : value,'stat-value');
-      if(financial && label!=='Trading costs') {
+      if(financial && label!=='Est. trading costs') {
         const tone=pnlTone(value);amount.replaceChildren(pnlValue(value));card.classList.add('metric-'+tone);
       }
-      if(label==='Trading costs')card.classList.add('metric-cost');
+      if(label==='Est. trading costs')card.classList.add('metric-cost');
       card.append(amount);cards.append(card);
     }
     table($('#symbolAnalytics'),[['Instrument','symbol'],['Closed trades','closedCount','numeric'],['Gross P&L',r=>pnlValue(r.realizedPnl),'numeric'],['Win rate',r=>winRate(r.winRate),'numeric']],data.bySymbol || []);

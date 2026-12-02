@@ -298,6 +298,7 @@
                 <div class="analytics-toolbar">
                     <label>From <input id="analyticsFrom" type="date"></label>
                     <label>To <input id="analyticsTo" type="date"></label>
+                    <label>Broker <select id="analyticsBroker"><option value="">All accounts</option></select></label>
                     <label>Symbol <input id="analyticsSymbol" type="search" placeholder="optional" style="width:120px;"></label>
                     <label>Source <select id="analyticsSource" multiple size="4" style="width:160px;"><option value="" selected>All</option></select></label>
                     <label><input id="analyticsIntraday" type="checkbox"> Intraday only</label>
@@ -308,6 +309,8 @@
                 <div id="analyticsDayPnlSummary" class="pnl-summary">
                     <div><span class="pnl-summary-label">Today Running PNL:</span><span id="analyticsTodayRunningPnl" class="pnl-summary-value">-</span></div>
                     <div><span class="pnl-summary-label">Today Booked PNL:</span><span id="analyticsTodayBookedPnl" class="pnl-summary-value">-</span></div>
+                    <div><span class="pnl-summary-label">Est. booked costs:</span><span id="analyticsTodayTradingCosts" class="pnl-summary-value">-</span></div>
+                    <div><span class="pnl-summary-label">Est. booked net PNL:</span><span id="analyticsTodayEffectivePnl" class="pnl-summary-value">-</span></div>
                     <div id="analyticsTodayPnlSummaryNote" class="pnl-summary-note">Uses today's trades, independent of status filter.</div>
                 </div>
                 <div id="analyticsCards" class="analytics-cards"></div>
@@ -367,6 +370,8 @@
                 <div id="dayPnlSummary" class="pnl-summary">
                     <div><span class="pnl-summary-label">Today Running PNL:</span><span id="todayRunningPnl" class="pnl-summary-value">-</span></div>
                     <div><span class="pnl-summary-label">Today Booked PNL:</span><span id="todayBookedPnl" class="pnl-summary-value">-</span></div>
+                    <div><span class="pnl-summary-label">Est. booked costs:</span><span id="todayTradingCosts" class="pnl-summary-value">-</span></div>
+                    <div><span class="pnl-summary-label">Est. booked net PNL:</span><span id="todayEffectivePnl" class="pnl-summary-value">-</span></div>
                     <div id="todayPnlSummaryNote" class="pnl-summary-note">Uses today's trades, independent of status filter.</div>
                 </div>
                 <div id="adminStrategyRuns"></div>
@@ -419,6 +424,7 @@
                     <th>Active</th>
                     <th>Trading</th>
                     <th>Default</th>
+                    <th>Option brokerage / order</th>
                     <th>Actions</th>
                 </tr>
                 </thead>
@@ -510,6 +516,6 @@
 </div>
 
 <script src="https://unpkg.com/lightweight-charts@5.2.0/dist/lightweight-charts.standalone.production.js" defer></script>
-<script src="/admin-dashboard.js?v=20261130-instrument-picker" defer></script>
+<script src="/admin-dashboard.js?v=20261202-brokerage" defer></script>
 </body>
 </html>

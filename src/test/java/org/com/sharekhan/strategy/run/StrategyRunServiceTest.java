@@ -25,6 +25,21 @@ class StrategyRunServiceTest {
         when(runs.findById("am")).thenReturn(Optional.of(am));
         when(runs.requestClose(eq("am"),anyString(),any())).thenAnswer(call->{am.setStatus("CLOSING");am.setExitReason(call.getArgument(1));return 1;});
     }
+    @Test void viewUsesAccountTariffWhileExecutionPnlRetainsItsExistingCostReserve() {
+        var brokers = mock(BrokerCredentialsRepository.class);
+        when(brokers.findById(2L)).thenReturn(Optional.of(BrokerCredentialsEntity.builder().brokerName("MStock").build()));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "brokerCosts", new BrokerTradeCostService(brokers));
+        var trade = leg(1, TriggeredTradeStatus.EXITED_SUCCESS);
+        trade.setExchange("NF"); trade.setLots(10); trade.setQuantity(650L); trade.setExitPrice(110d);
+        trade.setEntryAt(LocalDate.of(2026,12,2).atTime(12,0)); trade.setTradeCost(999d);
+        when(trades.findByStrategyRunId("am")).thenReturn(List.of(trade));
+        var view = service.view(am);
+        assertThat(view.positions().getFirst()).isNotSameAs(trade);
+        assertThat(view.pnl().estimatedCosts()).isLessThan(new java.math.BigDecimal("999"));
+        assertThat(service.pnl(List.of(trade), Instant.now()).estimatedCosts()).isEqualByComparingTo("999");
+        assertThat(trade.getTradeCost()).isEqualTo(999d);
+    }
+
     @Test void oneClickLatchesCloseBeforeEitherExitAndOnlyTouchesThisRun() {
         when(trades.findByStrategyRunId("am")).thenReturn(List.of(leg(1,TriggeredTradeStatus.EXECUTED),leg(2,TriggeredTradeStatus.EXECUTED)));
         service.close("am",1L,false);

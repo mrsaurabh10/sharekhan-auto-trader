@@ -433,9 +433,11 @@
       if (ltp != null && !Number.isNaN(Number(ltp))) priced += 1;
     }
     const datePart = dayPnlSummaryState.marketDate || marketDateIso();
-    const noteText = 'Uses today\'s trades, independent of status filter. Open: ' + totalOpen + ', priced: ' + priced + ' (' + datePart + ')';
+    const noteText = 'Across all broker accounts. Uses today\'s trades, independent of status filter. Open: ' + totalOpen + ', priced: ' + priced + ' (' + datePart + ')';
     runningTargets.forEach(function(el) { setSignedSummaryValue(el, dayPnlSummaryState.runningPnl); });
     bookedTargets.forEach(function(el) { setSignedSummaryValue(el, dayPnlSummaryState.bookedPnl); });
+    ['todayEffectivePnl', 'analyticsTodayEffectivePnl'].forEach(function(id) { setSignedSummaryValue(document.getElementById(id), dayPnlSummaryState.effectivePnl); });
+    ['todayTradingCosts', 'analyticsTodayTradingCosts'].forEach(function(id) { const el=document.getElementById(id); if(el) el.innerText=dayPnlSummaryState.tradingCosts == null ? '-' : formatAnalyticsNumber(dayPnlSummaryState.tradingCosts); });
     noteTargets.forEach(function(el) { if (el) el.innerText = noteText; });
   }
 
@@ -545,6 +547,8 @@
       const analytics = result[0].status === 'fulfilled' ? result[0].value : null;
       const openTrades = result[1].status === 'fulfilled' ? result[1].value : [];
       dayPnlSummaryState.bookedPnl = analytics && analytics.summary ? analytics.summary.realizedPnl : null;
+      dayPnlSummaryState.effectivePnl = analytics && analytics.summary ? analytics.summary.effectiveRealizedPnl : null;
+      dayPnlSummaryState.tradingCosts = analytics && analytics.summary ? analytics.summary.totalTradeCost : null;
       dayPnlSummaryState.openTrades = Array.isArray(openTrades) ? openTrades : [];
       recomputeRunningPnlSummary();
     } catch (e) {
@@ -733,8 +737,8 @@
       ['Gross Realized PnL', formatAnalyticsNumber(summary.realizedPnl), summary.realizedPnl],
       ['Brokerage', formatAnalyticsNumber(summary.brokerage), null],
       ['Government Taxes & Charges', formatAnalyticsNumber(summary.governmentTaxes), null],
-      ['Total Trade Cost', formatAnalyticsNumber(summary.totalTradeCost), null],
-      ['Effective Realized PnL', formatAnalyticsNumber(summary.effectiveRealizedPnl), summary.effectiveRealizedPnl],
+      ['Est. Total Trade Cost', formatAnalyticsNumber(summary.totalTradeCost), null],
+      ['Est. Effective Realized PnL', formatAnalyticsNumber(summary.effectiveRealizedPnl), summary.effectiveRealizedPnl],
       ['Win Rate', formatAnalyticsPercent(summary.winRate), null],
       ['Profit Factor', formatAnalyticsNumber(summary.profitFactor), null],
       ['Closed Trades', String(summary.totalClosedTrades != null ? summary.totalClosedTrades : 0), null],
@@ -862,6 +866,16 @@
     }
   }
 
+  let analyticsBrokerUserId = null;
+  async function loadAnalyticsBrokers(uid) {
+    const select=document.getElementById('analyticsBroker');
+    if (!select || String(analyticsBrokerUserId)===String(uid)) return;
+    const rows=await fetchJson(brokerListUrl(uid));
+    select.replaceChildren(new Option('All accounts',''));
+    rows.forEach(function(b) { select.append(new Option(b.brokerName + ' · Account ' + b.id, b.id)); });
+    analyticsBrokerUserId=uid;
+  }
+
   async function loadAnalyticsForUser(userId, useGemini, scope) {
     const uid = userId || window.selectedUserId;
     if (!uid) { renderAnalyticsEmpty('No user selected'); return; }
@@ -874,6 +888,7 @@
     try {
       if (refreshBtn) refreshBtn.disabled = true;
       if (geminiBtn) geminiBtn.disabled = true;
+      await loadAnalyticsBrokers(uid);
       await loadAnalyticsSourcesForUser(uid, analyticsScope);
       const params = analyticsQueryParams(uid, analyticsScope);
       if (useGemini) params.set('ai', 'true');
@@ -893,6 +908,8 @@
     const params = new URLSearchParams();
     params.set('userId', uid);
     params.set('scope', analyticsScope);
+    const broker=(document.getElementById('analyticsBroker') || {}).value;
+    if (broker) params.set('brokerCredentialsId', broker);
     const from = (document.getElementById('analyticsFrom') || {}).value;
     const to = (document.getElementById('analyticsTo') || {}).value;
     const symbol = ((document.getElementById('analyticsSymbol') || {}).value || '').trim();
@@ -953,7 +970,7 @@
     if (geminiBtn) geminiBtn.addEventListener('click', function() {
       if (window.selectedUserId) loadAnalyticsForUser(window.selectedUserId, true, activeAnalyticsScope()).catch(function(){});
     });
-    ['analyticsFrom', 'analyticsTo', 'analyticsIntraday'].forEach(function(id) {
+    ['analyticsFrom', 'analyticsTo', 'analyticsIntraday', 'analyticsBroker'].forEach(function(id) {
       const el = document.getElementById(id);
       if (el) el.addEventListener('change', refreshAnalyticsForSelectedUser);
     });
@@ -1918,15 +1935,37 @@
     const tbody = document.querySelector('#brokersTable tbody'); if (!tbody) return; tbody.innerHTML = '';
     try {
       const data = await fetchJson(brokerListUrl(userId));
-      if (!Array.isArray(data) || data.length === 0) { tbody.innerHTML = '<tr><td colspan="9">No brokers configured</td></tr>'; return; }
+      if (!Array.isArray(data) || data.length === 0) { tbody.innerHTML = '<tr><td colspan="10">No brokers configured</td></tr>'; return; }
       data.forEach(function (b) {
         const tr = document.createElement('tr'); tr.setAttribute('data-broker-id', b.id);
         tr.innerHTML = '<td>' + escapeHtml(b.id || '') + '</td><td>' + escapeHtml(b.brokerName || '') + '</td><td>' + escapeHtml(b.customerId || '') + '</td><td>' + escapeHtml(b.clientCode || '') + '</td><td>' + (b.hasApiKey ? 'Yes' : 'No') + '</td><td>' + booleanLabel(b.active) + '</td><td>' + booleanLabel(b.tradingEnabled) + '</td><td>' + booleanLabel(b.defaultForOrders) + '</td><td><button class="btn" data-action="edit">Edit</button> <button class="btn danger" data-action="delete">Delete</button></td>';
+        const feeCell = document.createElement('td');
+        const feeForm = document.createElement('form');
+        const amount = document.createElement('input'); amount.type = 'number'; amount.min = '0'; amount.max = '10000'; amount.step = '0.01'; amount.required = true;
+        amount.value = b.optionsBrokeragePerOrder == null ? '' : b.optionsBrokeragePerOrder; amount.style.width = '85px';
+        amount.setAttribute('aria-label', 'Option brokerage per executed order for ' + b.brokerName + ' account ' + b.id);
+        const date = document.createElement('input'); date.type = 'date'; date.min = '2026-12-02'; date.required = true;
+        date.value = b.optionsBrokerageEffectiveFrom || '2026-12-02'; date.setAttribute('aria-label', 'Brokerage effective date for account ' + b.id);
+        const save = document.createElement('button'); save.type = 'submit'; save.className = 'btn'; save.textContent = 'Save brokerage';
+        const note = document.createElement('small'); note.textContent = '₹ per executed order. Taxes extra; net P&L is estimated.';
+        feeForm.append(amount, date, save, note); feeCell.append(feeForm); tr.insertBefore(feeCell, tr.lastElementChild);
+        feeForm.addEventListener('submit', async function(event) {
+          event.preventDefault(); save.disabled = true;
+          try {
+            await ensureCsrf();
+            const url = window.isAdminSession ? '/admin/app-users/' + encodeURIComponent(userId) + '/brokers/' + encodeURIComponent(b.id) + '/brokerage'
+              : '/api/user/brokers/' + encodeURIComponent(b.id) + '/brokerage';
+            await fetchJson(url, {method:'PUT', body:JSON.stringify({perOrder:Number(amount.value), effectiveFrom:date.value})});
+            note.textContent = 'Brokerage saved.';
+            refreshDayPnlSummary(userId, currentTradeScope(), true).catch(function(){});
+          } catch(error) { note.textContent = 'Could not save brokerage: ' + error.message; }
+          finally { save.disabled = false; }
+        });
         tr.querySelector('[data-action="edit"]').addEventListener('click', function(){ openBrokerEditor(b); });
         tr.querySelector('[data-action="delete"]').addEventListener('click', function(){ deleteBroker(b.id); });
         tbody.appendChild(tr);
       });
-    } catch (e) { tbody.innerHTML = '<tr><td colspan="9">Error loading brokers</td></tr>'; }
+    } catch (e) { tbody.innerHTML = '<tr><td colspan="10">Error loading brokers</td></tr>'; }
   }
 
   function showBrokersSectionFor(userId, userName) {

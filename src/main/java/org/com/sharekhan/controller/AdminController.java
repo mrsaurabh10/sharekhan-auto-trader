@@ -439,6 +439,8 @@ public class AdminController {
                         Map<String, Object> row = new java.util.HashMap<>();
                         row.put("id", b.getId());
                         row.put("brokerName", b.getBrokerName());
+                        row.put("optionsBrokeragePerOrder", org.com.sharekhan.service.BrokerTradeCostService.perOrder(b));
+                        row.put("optionsBrokerageEffectiveFrom", org.com.sharekhan.service.BrokerTradeCostService.effectiveFrom(b));
                         row.put("customerId", b.getCustomerId());
                         row.put("appUserId", b.getAppUserId());
                         row.put("clientCode", b.getClientCode());

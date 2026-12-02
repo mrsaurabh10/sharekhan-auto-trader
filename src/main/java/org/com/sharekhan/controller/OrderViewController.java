@@ -40,7 +40,7 @@ public class OrderViewController {
     @Autowired private CurrentUserService currentUserService;
     @Autowired private BrokerCredentialsRepository brokerCredentialsRepository;
     @Autowired private ObjectMapper objectMapper;
-    @Autowired private TradeCostCalculator tradeCostCalculator;
+    @Autowired private org.com.sharekhan.service.BrokerTradeCostService tradeCostCalculator;
     @Autowired private org.com.sharekhan.service.RunningTradePnlService runningTradePnlService;
 
     @GetMapping("/requests")
@@ -87,6 +87,7 @@ public class OrderViewController {
     }
 
     private Map<String, Object> enrichExecution(TriggeredTradeSetupEntity trade, Long scopedUserId) {
+        trade = tradeCostCalculator.costView(trade);
         Map<String, Object> row = objectMapper.convertValue(trade, MAP_TYPE);
         row.put("entryAction", org.com.sharekhan.util.TradeSide.entry(trade));
         runningTradePnlService.snapshot(trade).ifPresent(mark->{
@@ -105,7 +106,7 @@ public class OrderViewController {
             row.put("gst", charges.gst());
             row.put("totalTradeCost", charges.totalTradeCost());
             row.put("tradeCost", charges.totalTradeCost());
-            row.put("costModel", TradeCostCalculator.costModel(trade));
+            row.put("costModel", "broker-account-display-estimate");
             row.put("costEstimated", true);
             row.put("effectivePnl", charges.effectivePnl());
             row.put("exercised", charges.exercised());

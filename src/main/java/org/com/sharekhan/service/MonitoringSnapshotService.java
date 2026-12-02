@@ -28,6 +28,7 @@ public class MonitoringSnapshotService {
             TriggeredTradeStatus.EXIT_TRIGGERED,
             TriggeredTradeStatus.EXIT_ORDER_PLACED);
 
+    private final BrokerTradeCostService tradeCostCalculator;
     private final TriggeredTradeSetupRepository tradeRepository;
     private final LtpCacheService ltpCacheService;
 
@@ -51,9 +52,10 @@ public class MonitoringSnapshotService {
     }
 
     private MonitoringTradeSnapshot toSnapshot(TriggeredTradeSetupEntity trade) {
+        trade = tradeCostCalculator.costView(trade);
         Integer scripCode = trade.getScripCode();
         Integer spotScripCode = trade.getSpotScripCode();
-        var charges = TradeCostCalculator.calculateCharges(trade);
+        var charges = tradeCostCalculator.calculate(trade);
         return new MonitoringTradeSnapshot(
                 trade.getId(), trade.getAppUserId(), trade.getSymbol(), scripCode, spotScripCode,
                 trade.getExchange(), org.com.sharekhan.util.TradeSide.entry(trade), trade.getInstrumentType(), trade.getStrikePrice(), trade.getOptionType(),

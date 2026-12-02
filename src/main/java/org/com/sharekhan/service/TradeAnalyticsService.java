@@ -38,6 +38,7 @@ public class TradeAnalyticsService {
             TriggeredTradeStatus.EXIT_FAILED
     );
 
+    private final BrokerTradeCostService tradeCostCalculator;
     private final TriggeredTradeSetupRepository tradeRepository;
     private final BacktestReplayResultRepository backtestResultRepository;
 
@@ -120,6 +121,7 @@ public class TradeAnalyticsService {
                     .toList();
         }
 
+        candidateTrades = candidateTrades.stream().map(tradeCostCalculator::costView).toList();
         LocalDateTime start = resolvedFrom.atStartOfDay();
         LocalDateTime end = resolvedTo.atTime(LocalTime.MAX);
 
@@ -180,7 +182,7 @@ public class TradeAnalyticsService {
                         .thenComparing(TriggeredTradeSetupEntity::getId, Comparator.nullsLast(Comparator.naturalOrder())))
                 .map(trade -> {
                     boolean closed = isRealizedTrade(trade);
-                    TradeCostCalculator.TradeCharges charges = closed ? TradeCostCalculator.calculateCharges(trade) : null;
+                    TradeCostCalculator.TradeCharges charges = closed ? tradeCostCalculator.calculate(trade) : null;
                     Double cost = closed ? (charges != null ? charges.totalTradeCost()
                             : trade.getTradeCost() != null ? trade.getTradeCost() : 0d) : null;
                     return new TradeAnalyticsReportData.Position(trade.getId(), trade.getSymbol(), trade.getSource(),
@@ -372,7 +374,7 @@ public class TradeAnalyticsService {
         double brokerage = 0.0d;
         double totalTradeCost = 0.0d;
         for (TriggeredTradeSetupEntity trade : realizedTrades) {
-            TradeCostCalculator.TradeCharges charges = TradeCostCalculator.calculateCharges(trade);
+            TradeCostCalculator.TradeCharges charges = tradeCostCalculator.calculate(trade);
             if (charges != null) {
                 brokerage += charges.brokerage();
                 totalTradeCost += charges.totalTradeCost();

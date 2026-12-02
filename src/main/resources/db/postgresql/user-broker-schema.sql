@@ -26,3 +26,7 @@ CREATE INDEX IF NOT EXISTS idx_broker_credentials_user
     ON broker_credentials (app_user_id);
 CREATE INDEX IF NOT EXISTS idx_broker_credentials_customer
     ON broker_credentials (broker_name, customer_id);
+
+-- Additive account tariff settings for read-only option P&L estimates.
+ALTER TABLE broker_credentials ADD COLUMN IF NOT EXISTS options_brokerage_per_order NUMERIC(12,2);
+ALTER TABLE broker_credentials ADD COLUMN IF NOT EXISTS options_brokerage_effective_from DATE;
