@@ -395,8 +395,9 @@ official Type-B master with identical exchange, instrument token, trading symbol
 underlying name, expiry, strike, lot size and option segment. Explicit Type-A ticks
 are preserved. Conflicting/malformed/mismatched alternate rows are not trusted;
 failed alternate downloads preserve the previous database master. No tick is
-hardcoded or inferred from observed prices. This applies to daily refreshes as
-well as the existing administrator refresh endpoint.
+hardcoded or inferred from observed prices. Refreshes run only through the existing
+administrator refresh endpoint; the daily MStock instrument-master schedule has
+been removed at the user’s request. The Dec2 repair is a one-time manual refresh.
 
 MStock pre-send failures expose bounded stage codes (disabled trading, account/
 session, exact contract, quantity, tick/price, product or submission preflight),

@@ -56,11 +56,6 @@ public class MStockInstrumentCacheService {
         return refreshInstrumentMaster();
     }
 
-    @org.springframework.scheduling.annotation.Scheduled(cron = "${app.mstock.master-refresh-cron:0 0 7 * * MON-FRI}", zone = "Asia/Kolkata")
-    public void refreshDaily() {
-        refreshInstrumentMasterIfStale();
-    }
-
     public synchronized boolean refreshInstrumentMaster() {
         Optional<Credentials> credentialsOpt = resolveCredentials();
         if (credentialsOpt.isEmpty()) {
