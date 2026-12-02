@@ -45,6 +45,10 @@ class MStockBrokerServiceTest {
         when(master.findByInstrumentKey(instrument.getInstrumentKey())).thenReturn(Optional.of(instrument));
         doReturn(ok(new JSONObject().put("order_id","12345"))).when(service).exchange(eq("POST"),anyString(),anyMap(),any());
         doReturn(ok(new JSONArray())).when(service).exchange(eq("GET"),eq("/orders"),anyMap(),any());
+        doAnswer(call->ok(new JSONObject().put("net",new JSONArray().put(new JSONObject()
+                .put("tradingsymbol",instrument.getTradingSymbol()).put("exchange",instrument.getExchange())
+                .put("product",trade.getBrokerExecutionProduct()==null?"MIS":trade.getBrokerExecutionProduct()).put("quantity",trade.getQuantity())))))
+                .when(service).exchange(eq("GET"),eq("/portfolio/positions"),anyMap(),any());
     }
     @Test void blockedSourceNeverClaimsOrSendsAnEntryOrModification() throws Exception {
         trade.setSource("awr");
@@ -54,6 +58,44 @@ class MStockBrokerServiceTest {
         assertThat(service.modifyEntryOrder(trade,context,"12345",10).getRejectionReason()).isEqualTo("MSTOCK_SOURCE_DISABLED");
         verifyNoInteractions(submissions);
         verify(service,never()).exchange(anyString(),anyString(),anyMap(),any());
+    }
+
+    @Test void orphanSubmissionBlocksAnotherBuyBeforeClaimOrPost() throws Exception {
+        when(submissions.hasUntrackedEntry(7L,2L,99L,"NF",42)).thenReturn(true);
+        assertThat(service.placeOrder(trade,context,100).getRejectionReason()).isEqualTo("MSTOCK_PREVIOUS_ENTRY_UNRESOLVED");
+        verify(submissions,never()).claim(anyString(),anyLong(),anyString(),anyInt());
+        verify(service,never()).exchange(eq("POST"),anyString(),anyMap(),any());
+    }
+    @Test void realBrokerAliasesAndArrayTagRecoverFullFillAndManualCloseWithoutOrders() throws Exception {
+        instrument.setInstrumentToken(64038L);instrument.setName("NIFTY");instrument.setExpiry("2026-12-29");instrument.setStrike(25550d);
+        instrument.setInstrumentType("PE");instrument.setTradingSymbol("NIFTY26DEC25550PE");instrument.setInstrumentKey("NFO:NIFTY26DEC25550PE");
+        when(instruments.resolveInstrumentKey(42)).thenReturn(Optional.of(instrument.getInstrumentKey()));
+        when(master.findByInstrumentKey(instrument.getInstrumentKey())).thenReturn(Optional.of(instrument));
+        trade.setQuantity(65L);trade.setBrokerExecutionProduct("NRML");
+        var entry=row("Traded",65,0).put("quantity",65).put("tradingsymbol","NIFTY-29Dec2026-25550-PE")
+                .put("exchange","NSE").put("product","MARGIN").put("instrument_token",64038).put("tag",new JSONArray().put("MSreal"))
+                .put("average_price",340.75).put("order_timestamp","2026-12-02 12:00:39");
+        var sell=new JSONObject(entry.toString()).put("order_id","67890").put("transaction_type","SELL")
+                .put("tag",new JSONArray().put("NA")).put("average_price",344.9).put("order_timestamp","2026-12-02 12:09:36");
+        doReturn(ok(new JSONArray().put(entry).put(sell))).when(service).exchange(eq("GET"),eq("/orders"),anyMap(),any());
+        var net=new JSONObject(entry.toString()).put("quantity",0).put("overnight_quantity",0).put("product","NRML");
+        doReturn(ok(new JSONObject().put("net",new JSONArray().put(net)))).when(service).exchange(eq("GET"),eq("/portfolio/positions"),anyMap(),any());
+        var result=service.fetchOrderStatus(trade,context,"MSTOCK-TAG-MSreal");
+        assertThat(result).isNotNull();assertThat(result.getString("resolvedOrderId")).isEqualTo("12345");
+        assertThat(result.getJSONObject("externalClose").getDouble("exitPrice")).isEqualTo(344.9);
+        verify(submissions).accepted("MSreal","12345");
+        verify(service,never()).exchange(eq("POST"),anyString(),anyMap(),any());
+        var next=new JSONObject(entry.toString()).put("order_id","77777").put("tag",new JSONArray().put("MSnext"))
+                .put("order_timestamp","2026-12-02 12:15:00");
+        net.put("quantity",65);
+        doReturn(ok(new JSONArray().put(entry).put(sell).put(next))).when(service).exchange(eq("GET"),eq("/orders"),anyMap(),any());
+        assertThat(service.fetchOrderStatus(trade,context,"MSTOCK-TAG-MSreal").has("externalClose")).isTrue();
+        assertThat(service.fetchOrderStatus(trade,context,"77777").getJSONArray("data").getJSONObject(0).getString("orderStatus")).isEqualTo("Fully Executed");
+        // An overlapping second buy makes allocation ambiguous: hold rather than invent a closure or send an exit.
+        next.put("order_timestamp","2026-12-02 12:05:00");
+        assertThat(service.fetchOrderStatus(trade,context,"MSTOCK-TAG-MSreal").optBoolean("requiresEntryReconciliation")).isTrue();
+        entry.put("instrument_token",822717); // A similar looking contract with the wrong token is never reconciled.
+        assertThat(service.fetchOrderStatus(trade,context,"MSTOCK-TAG-MSreal")).isNull();
     }
 
     static MStockBrokerService.Response ok(Object data) {
@@ -143,6 +185,12 @@ class MStockBrokerServiceTest {
         verify(service).exchange(eq("DELETE"),eq("/orders/regular/12345"),anyMap(),any());
         book(row("Pending",10,40).put("tradingsymbol","WRONG"));
         assertThatThrownBy(()->service.cancelEntryOrder(trade,context,"12345")).hasMessageContaining("unconfirmed");
+    }
+    @Test void terminalPartialEntryStaysUnderReconciliationAndCannotFreeJournal() throws Exception {
+        book(row("Cancelled",10,0));
+        assertThat(service.fetchOrderStatus(trade,context,"12345").getJSONArray("data").getJSONObject(0).getString("orderStatus"))
+                .isEqualTo("Pending reconciliation");
+        verify(submissions,never()).inactive(anyString(),anyString());
     }
     @Test void fullAndPartialFillsRequireActualAverageAndMatchingIdentity() throws Exception {
         for (String status:List.of("Pending","Triggered","Complete","Cancelled","Rejected")) {

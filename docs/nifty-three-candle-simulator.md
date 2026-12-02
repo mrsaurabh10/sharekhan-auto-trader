@@ -426,3 +426,31 @@ entry modification, covering previously queued requests. Disabled sources return
 `MSTOCK_SOURCE_DISABLED` before claiming/sending an entry. Exit placement,
 position reconciliation and cancellation are unaffected by this source switch.
 Three Candles subscriptions and MStock's overall trading flag remain unchanged.
+
+
+### MStock fill reconciliation (Dec2)
+
+Broker day-book tags may be singleton arrays. Exact derivative master token,
+underlying/expiry/strike/side and quantity validation allow the broker's display
+contract names, NSE/BSE exchange aliases and NRML/MARGIN product representation.
+Aliases never allow a different token or contract. Unknown acknowledgements are
+resolved with a read-only day-book lookup by the durable tag; no POST is replayed.
+The existing documented acknowledgement shape remains accepted.
+
+A pending MStock submission is saved before entry chasing/cancellation. Failed
+cancellation or persistence after a durable send keeps the request uncertain,
+not a terminal no-order rejection. Untracked submissions block a later buy for the
+same account/instrument until reconciled. A bounded background scan restores
+missing managed trade rows from recent durable submissions and exact broker
+identities; it does not place entries. Partial or ambiguous fills remain pending.
+
+Pending-entry recovery checks the position and complete intraday fill lifecycle.
+A unique full manual exit is recorded atomically with its entry and broker IDs,
+prices and reported order times as `BROKER_MANUAL_CLOSE`; it skips all entry/exit
+placement hooks. Decimal gross P&L is retained and app-estimated charges use the
+existing calculator. Overlapping fills, non-flat opening balances, missing data,
+partial closure and same-second ordering ambiguity stay under reconciliation.
+This is order reconciliation, not an instrument-master refresh; the daily master
+schedule remains removed.
+
+Provider reference: https://tradingapi.mstock.com/docs/v1/typeA/Orders/ .

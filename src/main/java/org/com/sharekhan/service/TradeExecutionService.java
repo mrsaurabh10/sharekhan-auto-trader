@@ -1405,6 +1405,43 @@ public class TradeExecutionService {
         }
     }
 
+    @Autowired private org.com.sharekhan.mstock.MStockSubmissionStore mStockSubmissions;
+
+    /** Rebuild only an already submitted, broker-identified entry. Never invokes a placement adapter. */
+    @org.springframework.transaction.annotation.Transactional
+    public boolean recoverMStockSubmittedEntry(Long requestId,Long credentialId,String tag) {
+        if(isBrokerTriggerEntryInFlight(requestId))return false;
+        var request=triggerTradeRequestRepository.findByIdForReconciliation(requestId).orElse(null);
+        if(request==null || !Objects.equals(request.getBrokerCredentialsId(),credentialId)
+                || !triggeredTradeRepo.findByTriggerRequestId(requestId).isEmpty())return false;
+        var context=resolveBrokerContext(credentialId,request.getAppUserId());
+        if(context==null||!"MStock".equalsIgnoreCase(context.getBrokerName()))return false;
+        String key="ENTRY:REQUEST:"+requestId+":"+Objects.toString(request.getGapReentryCount(),"0");
+        var attempt=mStockSubmissions.latest(credentialId,key).orElse(null);
+        if(attempt==null||!tag.equals(attempt.tag()))return false;
+        var service=brokerServiceFactory.getService(context.getBrokerName());
+        if(!(service instanceof org.com.sharekhan.service.broker.MStockBrokerService broker))return false;
+        var trade=buildPendingEntryTradeFromRequest(request,request.getCreatedAt(),context);
+        trade.setBrokerExecutionProduct(TradeSide.isShort(trade)?"MIS":Set.of("NF","BF").contains(trade.getExchange())?"NRML":"CNC");
+        trade.setOrderId("MSTOCK-TAG-"+tag);
+        var response=broker.fetchOrderStatus(trade,context,trade.getOrderId());
+        if(response==null || response.optJSONArray("data")==null)return false;
+        trade.setOrderId(response.getString("resolvedOrderId"));
+        trade.setComment("Recovered durable MStock submission; broker confirmation pending.");
+        boolean closed=response.optJSONObject("externalClose")!=null;
+        if(closed)MStockExternalClose.apply(trade,response.getJSONObject("externalClose"));
+        var saved=triggeredTradeRepo.saveAndFlush(trade);
+        request.setStatus(closed?TriggeredTradeStatus.EXECUTED:TriggeredTradeStatus.ENTRY_SUBMITTING);
+        request.setReason(null);request.setComment("Recovered existing MStock submission; no entry replayed.");
+        triggerTradeRequestRepository.save(request);
+        if(!closed) {
+            Runnable publish=()->eventPublisher.publishEvent(new OrderPlacedEvent(saved));
+            if(TransactionSynchronizationManager.isSynchronizationActive())TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){@Override public void afterCommit(){publish.run();}});
+            else publish.run();
+        }
+        return true;
+    }
+
     private TriggeredTradeSetupEntity buildPendingEntryTradeFromRequest(TriggerTradeRequestEntity requestEntity,
                                                                         LocalDateTime triggeredAt,
                                                                         BrokerContext brokerContext) {
@@ -2051,6 +2088,13 @@ public class TradeExecutionService {
                             .eventType("ENTRY_WAITING").outcome("WAITING")
                             .reason(EntryNotReadyException.NO_ORDER_REASON).details(waiting.getMessage()).build());
             throw waiting;
+        }
+        if (executed == null && mStockSubmissions!=null && saved.getBrokerCredentialsId()!=null
+                && mStockSubmissions.latest(saved.getBrokerCredentialsId(),"ENTRY:REQUEST:"+saved.getId()+":"+Objects.toString(saved.getGapReentryCount(),"0")).isPresent()) {
+            saved.setStatus(TriggeredTradeStatus.ENTRY_SUBMITTING);
+            saved.setReason("MSTOCK_ENTRY_RECONCILIATION_REQUIRED");
+            saved.setComment("A durable broker submission exists; awaiting reconciliation without replaying the entry.");
+            return triggerTradeRequestRepository.save(saved);
         }
         if (executed == null) {
             triggerTradeRequestRepository.claimIfStatusEqualsWithOutcome(saved.getId(),
@@ -2770,7 +2814,7 @@ public class TradeExecutionService {
                     control.setLastPrice(result.getAttemptedPrice());
                     pauseEntryChase(triggeredTradeSetupEntity, control, "Maximum entry attempts reached");
                 }
-            } else if (chaseEntryUntilExecuted) {
+            } else if (chaseEntryUntilExecuted || brokerService instanceof org.com.sharekhan.service.broker.MStockBrokerService) {
                 scheduleEntryOrderChase(triggeredTradeSetupEntity);
             }
             if (triggeredTradeSetupEntity.getExitOrderId() != null) {
@@ -3315,7 +3359,7 @@ public class TradeExecutionService {
                     return result;
                 }
 
-                if (chaseEntryUntilExecuted) {
+                if (chaseEntryUntilExecuted || brokerService instanceof org.com.sharekhan.service.broker.MStockBrokerService) {
                     return result;
                 }
 
@@ -3604,7 +3648,15 @@ public class TradeExecutionService {
             return rejectedEntryResult(orderId, priorResult, reason + "_CANCEL_UNSUPPORTED");
         }
 
-        modifiableEntryBroker.cancelEntryOrder(trigger, ctx, orderId);
+        try {
+            modifiableEntryBroker.cancelEntryOrder(trigger, ctx, orderId);
+        } catch(RuntimeException unconfirmed) {
+            if(!(brokerService instanceof org.com.sharekhan.service.broker.MStockBrokerService))throw unconfirmed;
+            var snapshot=fetchEntryOrderSnapshot(trigger,ctx,orderId);
+            if(isOrderFilled(snapshot.status()))return entryFilledResult(trigger,orderId,snapshot,requestedQuantity,configuredEntryMaxAttempts());
+            return OrderPlacementResult.builder().success(true).orderId(orderId).status("Pending")
+                    .rejectionReason("MSTOCK_ENTRY_RECONCILIATION_REQUIRED").build();
+        }
         log.info("🚫 Cancelled entry order {} for trigger {} reason={}", orderId, triggerLogId(trigger), reason);
         EntryOrderSnapshot reconciled = fetchEntryOrderSnapshot(trigger, ctx, orderId);
         EntryOrderSnapshot effective = reconciled.hasFill() ? reconciled : priorSnapshot;

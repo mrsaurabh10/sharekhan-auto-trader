@@ -51,6 +51,21 @@ class OrderStatusPollingServiceDhanUpdateTest {
         ReflectionTestUtils.setField(service,"orderPollDelayMs",2000L);
         when(engine.evaluateOrderFinalStatus(any(),any())).thenReturn(TradeExecutionService.TradeStatus.PENDING);
     }
+    @Test void mstockManualClosureSkipsEveryEntryAndExitPlacementHook() {
+        trade.setStatus(TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION);trade.setExitOrderId(null);trade.setOrderId("MSTOCK-TAG-MSentry");
+        trade.setQuantity(65L);trade.setLots(1);
+        when(credentials.findById(7L)).thenReturn(Optional.of(BrokerCredentialsEntity.builder().id(7L).appUserId(4L).brokerName("MStock").apiKey("enc-client").build()));
+        var mstock=mock(MStockBrokerService.class);when(factory.getService("MStock")).thenReturn(mstock);
+        var evidence=new JSONObject().put("entryOrderId","23522612021643").put("exitOrderId","22222612021671")
+            .put("entryPrice",340.75).put("exitPrice",344.9).put("quantity",65)
+            .put("entryTime","2026-10-19T10:00:39").put("exitTime","2026-10-19T10:09:36");
+        when(mstock.fetchOrderStatus(any(),any(),anyString())).thenReturn(new JSONObject().put("externalClose",evidence));
+        service.monitorOrderStatus(trade);tasks.getFirst().run();
+        assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXITED_SUCCESS);assertThat(trade.getPnl()).isEqualTo(269.75);
+        verify(engine).syncLinkedEntryRequestStatus(trade,TriggeredTradeStatus.EXECUTED);
+        verify(engine,never()).handleEntryOrderExecution(any());verify(mstock,never()).placeOrder(any(),any(),anyDouble());
+        verify(mstock,never()).placeExitOrder(any(),any(),anyDouble());
+    }
     @AfterEach void close(){service.shutdown();}
     void setTime(Instant now){ReflectionTestUtils.setField(service,"monitorClock",Clock.fixed(now,ZoneOffset.UTC));}
     JSONObject row(String status){return new JSONObject().put("data",new JSONArray().put(new JSONObject().put("orderStatus",status)));}

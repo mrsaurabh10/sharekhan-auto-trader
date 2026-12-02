@@ -446,6 +446,15 @@ public class OrderStatusPollingService {
                     requireDhanAttention(currentTrade,"Inactive Dhan exit has filled="+response.optLong("filledQuantity")+", remaining="+response.optLong("remainingQuantity")+"; reconcile actual position before another sell",true,false);
                     budget.finalAttempted=true;stopTimer(tradeKey);tradeExecutionService.stopExitOrderChase(currentTrade.getId());return;
                 }
+                if("MStock".equalsIgnoreCase(ctx.getBrokerName()) && response!=null && response.optJSONObject("externalClose")!=null
+                        && currentTrade.getStatus()==TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION) {
+                    MStockExternalClose.apply(currentTrade,response.getJSONObject("externalClose"));
+                    tradeRepo.save(currentTrade);
+                    tradeExecutionService.stopEntryOrderChase(currentTrade.getId());tradeExecutionService.stopExitOrderChase(currentTrade.getId());
+                    tradeExecutionService.syncLinkedEntryRequestStatus(currentTrade,TriggeredTradeStatus.EXECUTED);
+                    stopMonitoring(tradeKey);tradeExecutionService.brokerFundsMayBeReleased(currentTrade);
+                    return; // Do not run entry hooks or submit an exit for an already flat broker position.
+                }
                 TradeStatus tradeStatus = tradeExecutionService.evaluateOrderFinalStatus(currentTrade, response);
                 if(dhan && tradeStatus!=TradeStatus.NO_RECORDS && (response!=null)) {
                     if(pushed!=null)budget.failures=0;
@@ -469,6 +478,12 @@ public class OrderStatusPollingService {
                     boolean wasExitOrder = TriggeredTradeStatus.EXIT_ORDER_PLACED.equals(currentTrade.getStatus())
                             || TriggeredTradeStatus.TARGET_ORDER_PLACED.equals(currentTrade.getStatus())
                             || (orderIdToMonitor != null && orderIdToMonitor.equals(currentTrade.getExitOrderId()));
+                    if("MStock".equalsIgnoreCase(ctx.getBrokerName()) && response!=null) {
+                        String resolved=response.optString("resolvedOrderId","");
+                        if(resolved.matches("[1-9][0-9]*")) {
+                            if(wasExitOrder)currentTrade.setExitOrderId(resolved);else currentTrade.setOrderId(resolved);
+                        }
+                    }
                     if (wasExitOrder) {
                         tradeExecutionService.stopExitOrderChase(currentTrade.getId());
                         currentTrade.setStatus(TriggeredTradeStatus.EXITED_SUCCESS);
@@ -573,7 +588,8 @@ public class OrderStatusPollingService {
                         tradeExecutionService.stopEntryOrderChase(currentTrade.getId());
                         currentTrade.setStatus(TriggeredTradeStatus.REJECTED);
                         if (currentTrade.getReason() == null || currentTrade.getReason().isBlank()) {
-                            currentTrade.setReason("ENTRY_BROKER_REJECTED");
+                            currentTrade.setReason("MStock".equalsIgnoreCase(ctx.getBrokerName()) && response!=null
+                                    ? response.optString("brokerDiagnostic","ENTRY_BROKER_REJECTED") : "ENTRY_BROKER_REJECTED");
                         }
                         if (currentTrade.getComment() == null || currentTrade.getComment().isBlank()) {
                             currentTrade.setComment("Broker polling reported the entry order as rejected; orderId="

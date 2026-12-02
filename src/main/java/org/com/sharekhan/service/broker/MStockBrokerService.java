@@ -124,6 +124,9 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
                 if (text(trade.getExitOrderId())) throw new IllegalArgumentException("Reconcile the existing exit before replacement");
                 verifyPosition(trade, instrument, session);
             }
+            if (!exit && submissions.hasUntrackedEntry(context.getBrokerCredentialsId(), trade.getAppUserId(),
+                    trade.getTriggerRequestId(), trade.getExchange(), trade.getScripCode()))
+                return rejected("MSTOCK_PREVIOUS_ENTRY_UNRESOLVED",price);
             tag = tag(context.getBrokerCredentialsId(), key, generation);
             form = buildBaseOrderForm(trade, instrument, exit ? TradeSide.exit(trade) : TradeSide.entry(trade),
                     trigger == null ? "LIMIT" : "SL", price, trigger);
@@ -151,6 +154,11 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
         } catch (Exception unknownDelivery) {
             log.warn("mStock submission needs reconciliation for credential {} tag {}", context.getBrokerCredentialsId(), tag);
         }
+        // Acknowledgements can be incomplete. Resolve only by our unique tag and exact contract; never POST again.
+        try {
+            var row=lookup(trade,session,UNKNOWN+tag);
+            if(row!=null)return pending(row.getString("order_id"),price);
+        } catch(Exception unavailable) { /* Durable unknown handle remains under reconciliation. */ }
         return pending(UNKNOWN + tag, price);
     }
     String orderVariety() { return ShareKhanOrderUtil.isAfterHours() ? "amo" : "regular"; }
@@ -221,8 +229,7 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
         long quantity = 0;
         for (int i = 0; i < rows.length(); i++) {
             var row = rows.getJSONObject(i);
-            if (instrument.getTradingSymbol().equals(row.optString("tradingsymbol")) && instrument.getExchange().equals(row.optString("exchange"))
-                    && product(trade, instrument).equals(row.optString("product"))) quantity += units(row, "quantity");
+            if (MStockOrderIdentity.matches(instrument,row,product(trade,instrument))) quantity += units(row, "quantity");
         }
         if (TradeSide.isShort(trade) ? quantity > -trade.getQuantity() : quantity < trade.getQuantity())
             throw new IllegalStateException("Insufficient verified position for exit");
@@ -281,14 +288,83 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
             if (exit && terminal(row) && filled > 0 && filled < quantity) status = "Pending reconciliation";
             else if (terminal(row) && filled == 0) status = "Rejected";
             else if (filled == quantity && filled > 0 && row.optDouble("average_price", 0) > 0) status = "Fully Executed";
-            else if (!exit && terminal(row) && filled > 0 && filled < quantity) status = "Rejected";
+            else if (!exit && terminal(row) && filled > 0 && filled < quantity) status = "Pending reconciliation";
             row.put("orderStatus", status).put("execQty", filled).put("openQty", units(row, "pending_quantity"))
                 .put("avgPrice", row.optDouble("average_price", 0)).put("orderPrice", row.optDouble("price", 0));
-            return new JSONObject().put("status", "success").put("data", new JSONArray().put(row))
+            var result=new JSONObject().put("status", "success").put("data", new JSONArray().put(row))
+                .put("resolvedOrderId",row.getString("order_id"))
+                .put("brokerDiagnostic",rejectionCode(row))
                 .put("requiresExitReconciliation", exit && terminal(row) && filled > 0 && filled < quantity)
                 .put("filledQuantity", filled).put("remainingQuantity", quantity - filled);
+            if(!exit && "Fully Executed".equals(status)) {
+                var closure=externalClose(trade,session(trade,context),row);
+                if(closure!=null && closure.has("exitOrderId"))result.put("externalClose",closure);
+                else if(closure!=null) {
+                    row.put("orderStatus","Pending reconciliation");
+                    result.put("requiresEntryReconciliation",true).put("brokerDiagnostic","MSTOCK_ENTRY_POSITION_RECONCILIATION_REQUIRED");
+                }
+            }
+            return result;
         } catch (Exception unavailable) { return null; }
     }
+    private static String rejectionCode(JSONObject row) {
+        String text=row.optString("status_message","").toUpperCase(Locale.ROOT);
+        if(text.contains("FUND LIMIT INSUFFICIENT"))return "MSTOCK_INSUFFICIENT_FUNDS";
+        if(text.contains("STOP PRICE IS NOT REASONABLE"))return "MSTOCK_STOP_PRICE_INVALID";
+        return "MSTOCK_BROKER_ORDER_INACTIVE";
+    }
+    private JSONObject externalClose(TriggeredTradeSetupEntity trade,Session session,JSONObject entry) throws Exception {
+        var instrument=instrument(trade);
+        var response=exchange("GET","/portfolio/positions",Map.of(),session);
+        if(!response.ok())return new JSONObject();
+        var net=response.json().getJSONObject("data").getJSONArray("net");
+        long position=0;JSONObject positionRow=null;
+        for(int i=0;i<net.length();i++)if(MStockOrderIdentity.matches(instrument,net.getJSONObject(i),product(trade,instrument))) {
+            if(positionRow!=null)return new JSONObject();
+            positionRow=net.getJSONObject(i);position=units(positionRow,"quantity");
+        }
+        if(positionRow==null)return new JSONObject();
+        var book=exchange("GET","/orders",Map.of(),session);
+        if(!book.ok())return new JSONObject();
+        var rows=book.json().getJSONArray("data");var fills=new ArrayList<JSONObject>();
+        for(int i=0;i<rows.length();i++) {
+            var row=rows.getJSONObject(i);
+            if(MStockOrderIdentity.matches(instrument,row,product(trade,instrument))&&units(row,"filled_quantity")>0)fills.add(row);
+        }
+        long direction=TradeSide.isShort(trade)?-1:1;
+        if(fills.size()==1&&entry.getString("order_id").equals(fills.getFirst().getString("order_id"))
+                && position*direction==trade.getQuantity())return null;
+        // More than one fill requires a complete, non-overlapping intraday lifecycle from a flat opening balance.
+        if(!positionRow.has("overnight_quantity")||units(positionRow,"overnight_quantity")!=0)return new JSONObject();
+        var format=java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(java.time.format.ResolverStyle.STRICT);
+        fills.sort(Comparator.comparing(r->java.time.LocalDateTime.parse(r.getString("order_timestamp"),format)));
+        var times=new HashSet<java.time.LocalDateTime>();long balance=0;boolean active=false,seen=false;JSONObject close=null;
+        var entryTime=java.time.LocalDateTime.parse(entry.getString("order_timestamp"),format);
+        for(var row:fills) {
+            var time=java.time.LocalDateTime.parse(row.getString("order_timestamp"),format);
+            if(!times.add(time))return new JSONObject();
+            long filled=units(row,"filled_quantity");String side=row.getString("transaction_type");
+            if(!side.equals(TradeSide.entry(trade))&&!side.equals(TradeSide.exit(trade)))return new JSONObject();
+            boolean ours=entry.getString("order_id").equals(row.getString("order_id"));
+            if(ours) {
+                if(seen||balance!=0||filled!=trade.getQuantity())return new JSONObject();
+                active=true;seen=true;
+            } else if(active) {
+                if(!side.equals(TradeSide.exit(trade))||balance!=trade.getQuantity()||filled!=trade.getQuantity())return new JSONObject();
+                validateOrder(trade,row,true);
+                double price=row.optDouble("average_price",0);
+                if(!terminal(row)||units(row,"pending_quantity")!=0||!Double.isFinite(price)||price<=0||!time.isAfter(entryTime))return new JSONObject();
+                close=new JSONObject().put("entryOrderId",entry.getString("order_id")).put("entryPrice",entry.getDouble("average_price"))
+                    .put("entryTime",entryTime.toString()).put("exitOrderId",row.getString("order_id"))
+                    .put("exitPrice",price).put("exitTime",time.toString()).put("quantity",trade.getQuantity());
+                active=false;
+            }
+            balance+=side.equals(TradeSide.entry(trade))?filled:-filled;
+        }
+        if(!seen || balance!=position*direction)return new JSONObject();
+        return close!=null?close:active&&balance==trade.getQuantity()?null:new JSONObject();
+    }
+
     private JSONObject lookup(TriggeredTradeSetupEntity trade, Session session, String handle) throws Exception {
         if (!text(handle)) throw new IllegalArgumentException("Missing order ID");
         // The day book provides one current snapshot per order, avoiding stale history rows winning over cancellation.
@@ -298,7 +374,7 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
         JSONObject found = null;
         for (int i = 0; i < rows.length(); i++) {
             var row = rows.getJSONObject(i);
-            boolean matches = handle.startsWith(UNKNOWN) ? handle.substring(UNKNOWN.length()).equals(row.optString("tag"))
+            boolean matches = handle.startsWith(UNKNOWN) ? MStockOrderIdentity.tagMatches(row,handle.substring(UNKNOWN.length()))
                     : handle.equals(row.optString("order_id"));
             if (matches) {
                 if (found != null) throw new IllegalStateException("Ambiguous mStock order identity");
@@ -306,12 +382,12 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
                 found = new JSONObject(row.toString());
             }
         }
+        if(found!=null && handle.startsWith(UNKNOWN))submissions.accepted(handle.substring(UNKNOWN.length()),found.getString("order_id"));
         return found;
     }
     private void validateOrder(TriggeredTradeSetupEntity trade, JSONObject row, boolean exit) {
         var instrument = instrument(trade);
-        if (!instrument.getTradingSymbol().equals(row.getString("tradingsymbol")) || !instrument.getExchange().equals(row.getString("exchange"))
-                || !product(trade, instrument).equals(row.getString("product"))
+        if (!MStockOrderIdentity.matches(instrument,row,product(trade,instrument))
                 || !(exit ? TradeSide.exit(trade) : TradeSide.entry(trade)).equals(row.getString("transaction_type"))
                 || !usableId(row.optString("order_id")) || units(row, "quantity") != trade.getQuantity())
             throw new IllegalStateException("mStock order identity mismatch");

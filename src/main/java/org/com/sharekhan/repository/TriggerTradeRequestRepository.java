@@ -17,6 +17,10 @@ import java.time.LocalDateTime;
 
 @Repository
 public interface TriggerTradeRequestRepository extends JpaRepository<TriggerTradeRequestEntity, Long> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from TriggerTradeRequestEntity r where r.id=:id")
+    Optional<TriggerTradeRequestEntity> findByIdForReconciliation(@Param("id") Long id);
+
     java.util.List<TriggerTradeRequestEntity> findBySource(String source);
 
     List<TriggerTradeRequestEntity> findByStrategyRunId(String runId);
