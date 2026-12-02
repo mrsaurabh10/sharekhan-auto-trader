@@ -2924,6 +2924,7 @@ public class TradeExecutionService {
         // Re-load the trade from DB (within transaction) to avoid races. Claim the trade by setting status
         TriggeredTradeSetupEntity persisted = triggeredTradeRepo.findById(trade.getId())
                 .orElseThrow(() -> new RuntimeException("Trade not found: " + trade.getId()));
+        if (coveredCallGuard != null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(persisted.getSource())) coveredCallGuard.exitAllowed(persisted);
 
         if(naturalGasScalpSessionClose!=null && !NaturalGasScalpSessionCloseService.REASON.equals(exitReason)
                 && NaturalGasScalpSessionCloseService.due(persisted,naturalGasNow())) {
@@ -4344,11 +4345,13 @@ public class TradeExecutionService {
     private void scheduleExitOrderChase(TriggeredTradeSetupEntity trade) {scheduleExitOrderChase(trade,false);}
 
     private void scheduleExitOrderChase(TriggeredTradeSetupEntity trade,boolean recovering) {
+        if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason())) return;
         if (trade == null || trade.getId() == null) {
             return;
         }
 
         TriggeredTradeSetupEntity latestTrade = triggeredTradeRepo.findById(trade.getId()).orElse(trade);
+        if (org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(latestTrade.getExitReason())) return;
         if (latestTrade.getExitOrderId() == null || latestTrade.getExitOrderId().isBlank()) {
             return;
         }
@@ -4923,6 +4926,8 @@ public class TradeExecutionService {
         // Re-read inside the placement lock: another caller may have placed an
         // exit since this caller loaded/claimed the trade.
         TriggeredTradeSetupEntity latest = triggeredTradeRepo.findById(persisted.getId()).orElse(persisted);
+        if (org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(latest.getExitReason()))
+            return OrderPlacementResult.builder().success(false).rejectionReason("Combined exit owns this leg; no additional order submitted").build();
         if (latest.getExitOrderId() != null && !latest.getExitOrderId().isBlank()) {
             return OrderPlacementResult.builder().success(false).status("Rejected")
                     .rejectionReason("Existing exit order must be reconciled before placing another sell")
@@ -5865,6 +5870,13 @@ public class TradeExecutionService {
                                                           double newPrice,
                                                           String exitReason,
                                                           TriggeredTradeStatus postStatus) {
+        if (trade != null && coveredCallGuard != null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource())) {
+            try {coveredCallGuard.exitAllowed(trade);} catch(IllegalStateException ownedExit) {return new ModifyExitOrderResult(false,ownedExit.getMessage());}
+        }
+
+        if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason()))
+            return new ModifyExitOrderResult(false,"Reviewed combined-exit limits cannot be automatically changed");
+
         if (trade == null || trade.getExitOrderId() == null || trade.getExitOrderId().isBlank()) {
             String msg = String.format("Modify exit order skipped - no exitOrderId for trade %s", trade != null ? trade.getId() : null);
             log.warn(msg);
@@ -6011,12 +6023,16 @@ public class TradeExecutionService {
     }
 
     private boolean repriceExistingExitAndChase(TriggeredTradeSetupEntity trade, double newPrice, String reason) {
+        if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason())) return false;
         if (trade == null || trade.getId() == null) return false;
         TriggeredTradeSetupEntity latest = triggeredTradeRepo.findById(trade.getId()).orElse(null);
         if (latest == null || latest.getExitOrderId() == null || latest.getExitOrderId().isBlank()
                 || (latest.getStatus() != TriggeredTradeStatus.TARGET_ORDER_PLACED
                     && latest.getStatus() != TriggeredTradeStatus.EXIT_TRIGGERED
                     && latest.getStatus() != TriggeredTradeStatus.EXIT_ORDER_PLACED)) return false;
+        if (coveredCallGuard != null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(latest.getSource())) {
+            try {coveredCallGuard.exitAllowed(latest);} catch(IllegalStateException ownedExit) {return false;}
+        }
         // Persist closure intent before talking to the broker. A rejected or lost
         // acknowledgement must leave this same order eligible for status/chase.
         latest.setExitReason(reason);

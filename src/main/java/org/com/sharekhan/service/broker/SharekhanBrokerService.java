@@ -76,8 +76,15 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
         return executeSharekhanOrder(trade, context, limitPrice, TradeSide.isShort(trade) ? "S" : "B", "NEW", triggerPrice);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.com.sharekhan.coveredcall.CoveredCallGuard combinedExitGuard;
+
     @Override
     public OrderPlacementResult placeExitOrder(TriggeredTradeSetupEntity trade, BrokerContext context, double exitPrice) {
+        if(combinedExitGuard!=null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource())) {
+            try {combinedExitGuard.exitAllowed(trade);} catch(IllegalStateException blocked) {return rejected(blocked.getMessage(),exitPrice);}
+        }
+
         return executeSharekhanOrder(trade, context, exitPrice, TradeSide.isShort(trade) ? "B" : "S", "NEW");
     }
 
@@ -235,6 +242,9 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
                 && trade.getStatus()!=org.com.sharekhan.enums.TriggeredTradeStatus.EXIT_ORDER_PLACED
                 && trade.getStatus()!=org.com.sharekhan.enums.TriggeredTradeStatus.TARGET_ORDER_PLACED)
             return rejected("Covered call entries keep the confirmed limit; cancel and review a new order to change it",newPrice);
+        if(combinedExitGuard!=null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource())) {
+            try {combinedExitGuard.exitAllowed(trade);} catch(IllegalStateException blocked) {return rejected(blocked.getMessage(),newPrice);}
+        }
         try {
             String accessToken = orderToken(trade, context);
             if (accessToken == null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource()))

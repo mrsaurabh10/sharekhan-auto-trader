@@ -337,6 +337,8 @@ public class CoveredCallService {
       row.put("strike", p.getCallStrike());
       row.put("units", p.getUnits());
       row.put("released", p.isReleased());
+      row.put("closeJobId", p.getCloseJobId());
+      row.put("closeStockPending", p.isCloseStockPending());
       row.put("stockCost", p.getStockCost());
       row.put("limitPrice", p.getLimitPrice());
       row.put("createdAt", p.getCreatedAt());
@@ -431,7 +433,7 @@ public class CoveredCallService {
 
   private void reconcile(BrokerCredentialsEntity b) {
     for (var p : positions.findByBrokerIdOrderByCreatedAtDesc(b.getId())) {
-      if (p.isReleased()) continue;
+      if (p.isReleased() || p.isCloseStockPending()) continue;
       var rs = requests.findBySource(CoveredCallRules.PREFIX + p.getId());
       if (rs.size() != 1) continue;
       var ts = trades.findByTriggerRequestId(rs.getFirst().getId());
@@ -453,8 +455,7 @@ public class CoveredCallService {
                           h.symbol().equals(p.getSymbol())
                               && h.eligible() >= p.getEligibleBefore() + p.getUnits());
       if (closed || noOrder || bought) {
-        p.setReleased(true);
-        positions.save(p);
+        if (positions.releaseWithoutCombinedExit(p.getId()) == 1) p.setReleased(true);
       }
     }
   }

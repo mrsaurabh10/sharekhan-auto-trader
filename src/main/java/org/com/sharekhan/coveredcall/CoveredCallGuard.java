@@ -17,6 +17,9 @@ public class CoveredCallGuard {
   private final UserTradingAccess access;
   private final CoveredCallExposure exposure;
 
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  private CoveredCallCloseOrders closeOrders;
+
   public CoveredCallPosition position(TriggeredTradeSetupEntity trade) {
     if (!CoveredCallRules.owns(trade.getSource()))
       throw new EntryNotReadyException("Missing covered call ownership");
@@ -66,5 +69,62 @@ public class CoveredCallGuard {
             "Holdings no longer cover the reserved calls; no sell order submitted");
     }
     return p;
+  }
+
+  /** Generic square-off must not compete with a durable combined exit or sell allocated cover. */
+  public void exitAllowed(TriggeredTradeSetupEntity trade) {
+    if (!CoveredCallRules.owns(trade.getSource())) return;
+    var p =
+        positions
+            .findById(trade.getSource().substring(CoveredCallRules.PREFIX.length()))
+            .orElseThrow();
+    if (!Objects.equals(p.getBrokerId(), trade.getBrokerCredentialsId())
+        || !Objects.equals(p.getUserId(), trade.getAppUserId()))
+      throw new IllegalStateException("Covered exit account mismatch");
+    if (p.isCloseStockPending() || CoveredCallCloseSession.REASON.equals(trade.getExitReason()))
+      throw new IllegalStateException(
+          "Combined exit controls this order; review its existing leg status");
+    if (trade.getStatus() == org.com.sharekhan.enums.TriggeredTradeStatus.EXITED_SUCCESS)
+      throw new IllegalStateException("Trade is already fully closed; no new order submitted");
+    if ("SELL_CALL".equals(p.getKind())
+        && trade.getStatus() == org.com.sharekhan.enums.TriggeredTradeStatus.EXECUTED
+        && trade.getExitOrderId() == null
+        && closeOrders != null) {
+      var b = brokers.findById(p.getBrokerId()).orElseThrow();
+      var c =
+          ScriptMasterEntity.builder()
+              .scripCode(p.getCallCode())
+              .exchange("NF")
+              .tradingSymbol(p.getSymbol())
+              .expiry(p.getCallExpiry())
+              .optionType("CE")
+              .strikePrice(p.getCallStrike())
+              .build();
+      if (closeOrders.callNet(b, c) > -trade.getQuantity())
+        throw new IllegalStateException(
+            "Broker no longer shows the full short call; no buyback submitted");
+    }
+    if ("BUY_STOCK".equals(p.getKind())) {
+      var b = brokers.findById(p.getBrokerId()).orElseThrow();
+      long eligible =
+          holdings.load(b).stream()
+              .filter(h -> p.getSymbol().equals(h.symbol()))
+              .mapToLong(CoveredCallHoldings.Holding::eligible)
+              .findFirst()
+              .orElse(0);
+      long reserved =
+          positions.findByBrokerIdOrderByCreatedAtDesc(p.getBrokerId()).stream()
+              .filter(
+                  x ->
+                      !x.isReleased()
+                          && "SELL_CALL".equals(x.getKind())
+                          && p.getSymbol().equals(x.getSymbol()))
+              .mapToLong(CoveredCallPosition::getUnits)
+              .sum();
+      if (trade.getQuantity() == null || eligible - reserved < trade.getQuantity())
+        throw new IllegalStateException(
+            "Stock shares are unavailable or allocated to open calls; close the covered call"
+                + " first");
+    }
   }
 }

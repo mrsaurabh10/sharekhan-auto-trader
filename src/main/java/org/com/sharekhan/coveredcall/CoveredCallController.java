@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 public class CoveredCallController {
   private final CoveredCallService service;
   private final CoveredCallQuotes quotes;
+  private final CoveredCallCloseService closeService;
 
   @GetMapping("/covered-call")
   public String page() {
@@ -72,6 +73,42 @@ public class CoveredCallController {
   @ResponseBody
   public Object buy(@RequestBody CoveredCallService.Order order) {
     return service.submit(order, true);
+  }
+
+  @GetMapping("/api/covered-calls/{id}/close-review")
+  @ResponseBody
+  public Object closeReview(@PathVariable String id) {
+    return org.springframework.http.ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(closeService.review(id, null));
+  }
+
+  @PostMapping("/api/covered-calls/{id}/close-preview")
+  @ResponseBody
+  public Object closePreview(
+      @PathVariable String id, @RequestBody CoveredCallCloseService.Limits limits) {
+    return closeService.review(id, limits);
+  }
+
+  @PostMapping("/api/covered-calls/{id}/close-both")
+  @ResponseBody
+  public Object closeBoth(
+      @PathVariable String id, @RequestBody CoveredCallCloseService.Limits limits) {
+    return closeService.confirm(id, limits);
+  }
+
+  @PostMapping("/api/covered-calls/{id}/pause-stock-exit")
+  @ResponseBody
+  public Object pauseClose(@PathVariable String id) {
+    return closeService.pause(id);
+  }
+
+  @GetMapping("/api/covered-calls/close-jobs")
+  @ResponseBody
+  public Object closeJobs(@RequestParam Long brokerId) {
+    return org.springframework.http.ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(closeService.list(brokerId));
   }
 
   @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)

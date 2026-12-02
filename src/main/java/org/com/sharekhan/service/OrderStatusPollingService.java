@@ -378,6 +378,7 @@ public class OrderStatusPollingService {
     }
 
     public synchronized void monitorOrderStatus(TriggeredTradeSetupEntity trade) {
+        if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason())) return;
         // Use DB id as key so we don't schedule multiple polls for same trade
         final String tradeKey = String.valueOf(trade.getId());
         var initialContext=resolveBrokerContext(trade.getBrokerCredentialsId(),trade.getAppUserId());

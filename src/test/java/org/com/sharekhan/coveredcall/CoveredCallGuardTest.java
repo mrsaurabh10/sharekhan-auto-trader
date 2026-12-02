@@ -105,4 +105,20 @@ class CoveredCallGuardTest {
         .thenReturn(List.of(new CoveredCallHoldings.Holding("POLICYBZR", 0, 349, 1179.1, 349)));
     assertThatThrownBy(() -> guard.position(t)).hasMessageContaining("no longer cover");
   }
+
+  @Test
+  void genericExitCannotCompeteWithCombinedExitOrSellAllocatedStock() {
+    p.setCloseStockPending(true);
+    assertThatThrownBy(() -> guard.exitAllowed(t)).hasMessageContaining("Combined exit");
+    p.setCloseStockPending(false);
+    p.setKind("BUY_STOCK");
+    var reservation = new CoveredCallPosition();
+    reservation.setKind("SELL_CALL");
+    reservation.setSymbol("POLICYBZR");
+    reservation.setUnits(350);
+    when(positions.findByBrokerIdOrderByCreatedAtDesc(2L)).thenReturn(List.of(p, reservation));
+    assertThatThrownBy(() -> guard.exitAllowed(t)).hasMessageContaining("allocated");
+    when(positions.findByBrokerIdOrderByCreatedAtDesc(2L)).thenReturn(List.of(p));
+    guard.exitAllowed(t);
+  }
 }

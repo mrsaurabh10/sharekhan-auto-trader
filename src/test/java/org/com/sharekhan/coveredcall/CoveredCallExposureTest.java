@@ -119,4 +119,30 @@ class CoveredCallExposureTest {
     var empty = new JSONObject().put("status", 200).put("data", "no_records");
     service.verify(snapshot(empty, empty), 123L, "POLICYBZR", Set.of(), Map.of());
   }
+
+  @Test
+  void fullSharekhanDisplaySymbolCannotHideAnExternalShortCall() {
+    when(scripts.findById(22))
+        .thenReturn(
+            Optional.of(
+                org.com.sharekhan.entity.ScriptMasterEntity.builder()
+                    .scripCode(22)
+                    .tradingSymbol("POLICYBZR")
+                    .optionType("CE")
+                    .build()));
+    var p =
+        new JSONObject()
+            .put("customerId", 123)
+            .put("tradingSymbol", "POLICYBZR 29Dec2026 CE 1200")
+            .put("exchange", "NF")
+            .put("netQty", -350)
+            .put("scripCode", 22);
+    assertThatThrownBy(
+            () ->
+                service.verify(
+                    snapshot(response(p), response()), 123L, "POLICYBZR", Set.of(), Map.of()))
+        .hasMessageContaining("reconciliation");
+    service.verify(
+        snapshot(response(p), response()), 123L, "POLICYBZR", Set.of(), Map.of(22, 350L));
+  }
 }

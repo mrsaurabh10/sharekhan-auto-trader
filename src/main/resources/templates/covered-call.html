@@ -3,8 +3,8 @@
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Covered Call · AutoTrader</title>
 <meta name="cc-csrf-header" th:content="${_csrf.headerName}"><meta name="cc-csrf-token" th:content="${_csrf.token}">
-<link rel="stylesheet" href="/portal/portal.css"><link rel="stylesheet" href="/portal/covered-call.css?v=20261202-live1">
-<script src="/portal/covered-call.js?v=20261202-limit1" defer></script><script src="/portal/covered-call-quotes.js?v=20261202-live1" defer></script></head>
+<link rel="stylesheet" href="/portal/portal.css"><link rel="stylesheet" href="/portal/covered-call.css?v=20261202-closeboth1">
+<script src="/portal/covered-call.js?v=20261202-closeboth1" defer></script><script src="/portal/covered-call-quotes.js?v=20261202-live1" defer></script><script src="/portal/covered-call-close.js?v=20261202-closeboth1" defer></script></head>
 <body><a class="skip-link" href="#main">Skip to covered call</a><div class="shell">
 <aside class="sidebar"><a class="brand" href="/dashboard"><span class="brand-mark">↗</span> AutoTrader</a>
 <nav aria-label="Main navigation"><a href="/dashboard">My workspace</a><a href="/stock-analysis">Stock Analysis</a><a href="/covered-call" aria-current="page">Covered Call</a></nav></aside>
@@ -35,12 +35,22 @@
 <div><span>Premium for selected lots at bid</span><strong id="ccBidPremiumTotal">—</strong><small id="ccSelectedLots">1 lot selected</small></div>
 </div><p id="ccMarketBook" class="muted"></p></section><h2>3. Review your position</h2><div id="ccReview" class="cc-summary">Choose the exact call, lots and premium to review.</div>
 <p id="ccQuotes" class="muted"></p><div id="ccPayoff"></div>
-<div id="ccBuyPanel" hidden><h3>Buy missing shares</h3><p>Submit a delivery purchase, then refresh after settlement. The call will require a separate confirmation once eligible holdings are available.</p>
+<div id="ccBuyPanel" hidden><h3>Buy missing shares</h3><p>Submit a delivery purchase, then refresh verified holdings and delivery positions. Selling the call requires a separate confirmation.</p>
 <div class="cc-fields"><label>Shares to buy<input id="ccBuyQty" type="number" min="1" step="1"></label><label>Maximum stock price (₹)<input id="ccBuyPrice" type="number" min="0.01" step="0.05" inputmode="decimal"></label></div>
 <button type="button" id="ccBuy" class="primary" disabled>Review stock purchase</button></div>
 <button type="button" id="ccSell" class="primary" disabled>Review call sale</button>
-<p class="muted">Combined P&amp;L is before charges and uses only the shares allocated to this call. Stock downside remains; upside is capped at the strike. Physical-settlement charges are unverified. No scheduled call exit is configured. If held to expiry, settlement and any broker square-off follow your broker’s rules; confirm delivery eligibility and charges with the broker.</p>
+<p class="muted">Combined P&amp;L is before charges and uses only the shares allocated to this call. Stock downside remains; upside is capped at the strike. Physical-settlement charges are unverified. Call exits require explicit review; there is no automatic expiry or rollover exit. If held to expiry, settlement and any broker square-off follow your broker’s rules; confirm delivery eligibility and charges with the broker.</p>
 </section></div>
 <section class="card cc-section"><div class="row"><h2>Your covered call orders &amp; positions</h2></div><p class="muted">Pending or uncertain orders retain their share reservation. Coverage includes eligible settled holdings and confirmed net delivery buys verified against today’s broker orders. Intraday and financed positions do not count. Orders placed outside this app can change coverage; refresh and review your broker account.</p><p id="ccPositionStatus" class="muted" role="status">Order status updates automatically after selecting an account.</p><div id="ccPositions" class="cc-positions">Select an account.</div></section>
 <dialog id="ccConfirm"><form method="dialog"><h2 id="ccConfirmTitle">Confirm order</h2><p id="ccConfirmText"></p><p>Submitting sends an order to the selected account. A submitted order may remain pending or fill partially.</p><div class="row"><button value="cancel" class="secondary">Back</button><button id="ccConfirmSubmit" class="primary" value="confirm">Confirm order</button></div></form></dialog>
+<dialog id="ccCloseDialog" class="cc-close-dialog" aria-labelledby="ccCloseTitle">
+<form id="ccCloseForm"><h2 id="ccCloseTitle">Close covered call</h2>
+<p id="ccCloseAllocation"></p><p id="ccCloseSession" class="cc-summary"></p>
+<p id="ccCloseReferences" class="muted"></p><p id="ccCloseMark"></p>
+<div class="cc-fields"><label><span id="ccCloseCallLabel">Maximum call buyback price (₹)</span><input id="ccCloseCallLimit" type="number" min="0.05" step="0.05" inputmode="decimal" required></label>
+<label>Minimum stock sell price (₹)<input id="ccCloseStockLimit" type="number" min="0.05" step="0.05" inputmode="decimal" required></label></div>
+<p id="ccCloseEstimate" class="cc-summary">Review both limit prices to calculate combined gross P&amp;L.</p>
+<p>The call must be fully bought back before the allocated shares are offered for sale. These are separate DAY limit orders: one leg can remain open or fill partially. No automatic next-day or after-market stock order is placed.</p>
+<p id="ccCloseError" role="status"></p><div class="row cc-close-actions"><button id="ccCloseBack" type="button" class="secondary">Back</button>
+<button id="ccClosePreview" type="submit">Review limit prices</button><button id="ccCloseConfirm" type="button" class="primary" disabled>Confirm both exits</button></div></form></dialog>
 </main></div></div></body></html>

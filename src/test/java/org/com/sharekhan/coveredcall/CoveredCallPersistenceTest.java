@@ -11,6 +11,7 @@ import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 class CoveredCallPersistenceTest {
   @Autowired CoveredCallRepository positions;
   @Autowired EntityManager entityManager;
+  @Autowired CoveredCallCloseRepository jobs;
 
   @Test
   void reservationAndUncertainSubmissionSurviveReload() {
@@ -45,6 +46,62 @@ class CoveredCallPersistenceTest {
     b.setBrokerId(2L);
     b.setSubmissionKey("same-key");
     assertThatThrownBy(() -> positions.saveAndFlush(b))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void combinedExitApprovalAndLegClaimsSurviveReloadAndProtectReservation() {
+    var p = new CoveredCallPosition();
+    p.setId("combined");
+    p.setBrokerId(2L);
+    p.setCloseJobId("job");
+    p.setCloseStockPending(true);
+    positions.saveAndFlush(p);
+    var j = new CoveredCallCloseJob();
+    j.setId("job");
+    j.setPositionId("combined");
+    j.setBrokerId(2L);
+    j.setUnits(350);
+    j.setCallLimit(50d);
+    j.setStockLimit(1185d);
+    j.setState("CALL_CLAIMED");
+    j.setCallClaimedAt(java.time.Instant.now());
+    jobs.saveAndFlush(j);
+    entityManager.clear();
+    var saved = jobs.findByPositionId("combined").orElseThrow();
+    assertThat(saved.getCallClaimedAt()).isNotNull();
+    assertThat(saved.getUnits()).isEqualTo(350);
+    assertThat(saved.getStockLimit()).isEqualTo(1185d);
+    assertThat(positions.releaseWithoutCombinedExit("combined")).isZero();
+    entityManager.clear();
+    assertThat(positions.findById("combined").orElseThrow().isReleased()).isFalse();
+  }
+
+  @Test
+  void oneDurableExitPerCoveredAllocation() {
+    var a = new CoveredCallCloseJob();
+    a.setId("a");
+    a.setPositionId("one");
+    jobs.saveAndFlush(a);
+    var b = new CoveredCallCloseJob();
+    b.setId("b");
+    b.setPositionId("one");
+    assertThatThrownBy(() -> jobs.saveAndFlush(b))
+        .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void acquisitionExitLinkCannotBeDuplicatedAcrossAllocations() {
+    var a = new CoveredCallCloseJob();
+    a.setId("stock-a");
+    a.setPositionId("position-a");
+    a.setStockTradeId(500L);
+    jobs.saveAndFlush(a);
+    var b = new CoveredCallCloseJob();
+    b.setId("stock-b");
+    b.setPositionId("position-b");
+    b.setStockTradeId(500L);
+    assertThatThrownBy(() -> jobs.saveAndFlush(b))
         .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
   }
 }

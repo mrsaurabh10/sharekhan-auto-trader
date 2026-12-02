@@ -20,6 +20,7 @@ class CoveredCallSecurityTest {
   @Autowired MockMvc mvc;
   @MockBean CoveredCallService service;
   @MockBean CoveredCallQuotes quotes;
+  @MockBean CoveredCallCloseService closeService;
   @MockBean AdminUserDetailsService users;
 
   @Test
@@ -73,5 +74,22 @@ class CoveredCallSecurityTest {
         .andExpect(status().isUnauthorized());
     verify(quotes).read(11, null, 1);
     verifyNoInteractions(service);
+  }
+
+  @Test
+  void combinedExitRequiresAuthenticationCsrfAndOwnedAccount() throws Exception {
+    mvc.perform(get("/api/covered-calls/x/close-review")).andExpect(status().isUnauthorized());
+    mvc.perform(
+            post("/api/covered-calls/x/close-both")
+                .with(user("viewer").roles("USER"))
+                .contentType("application/json")
+                .content("{}"))
+        .andExpect(status().isForbidden());
+    when(closeService.review(eq("other"), isNull()))
+        .thenThrow(new org.springframework.security.access.AccessDeniedException("other account"));
+    mvc.perform(get("/api/covered-calls/other/close-review").with(user("viewer").roles("USER")))
+        .andExpect(status().isForbidden());
+    verify(closeService).review("other", null);
+    verifyNoMoreInteractions(closeService);
   }
 }
