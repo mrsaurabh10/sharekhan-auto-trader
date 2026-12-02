@@ -187,4 +187,12 @@ class MStockBrokerServiceTest {
         assertThat(service.placeOrder(trade,context,100).isSuccess()).isTrue(); assertThat(trade.getBrokerExecutionProduct()).isEqualTo("CNC");
         trade.setEntryAction("SELL");assertThat(service.placeOrder(trade,context,100).isSuccess()).isTrue();assertThat(trade.getBrokerExecutionProduct()).isEqualTo("MIS");
     }
+    @Test void localValidationReasonsAreSpecificAndNeverReachSubmission() throws Exception {
+        account.setTradingEnabled(null);
+        assertThat(service.placeOrder(trade,context,100).getRejectionReason()).isEqualTo("MSTOCK_TRADING_DISABLED");
+        account.setTradingEnabled(true);instrument.setTickSize(null);
+        assertThat(service.placeOrder(trade,context,100).getRejectionReason()).isEqualTo("MSTOCK_TICK_OR_PRICE_INVALID");
+        verify(service,never()).exchange(anyString(),anyString(),anyMap(),any());verifyNoInteractions(submissions);
+    }
+
 }

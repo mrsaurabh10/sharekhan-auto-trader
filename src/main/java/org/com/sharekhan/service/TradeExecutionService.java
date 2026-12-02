@@ -192,10 +192,10 @@ public class TradeExecutionService {
     });
     private final Set<Long> brokerTriggerEntriesInFlight = ConcurrentHashMap.newKeySet();
     // Includes queued siblings: recovery must not confuse batch preparation with an interrupted submission.
-    private final Set<Long> adxBatchEntriesInFlight = ConcurrentHashMap.newKeySet();
+    private final Set<Long> preparedStrategyEntriesInFlight = ConcurrentHashMap.newKeySet();
 
     public boolean isBrokerTriggerEntryInFlight(Long requestId) {
-        return requestId != null && (brokerTriggerEntriesInFlight.contains(requestId) || adxBatchEntriesInFlight.contains(requestId));
+        return requestId != null && (brokerTriggerEntriesInFlight.contains(requestId) || preparedStrategyEntriesInFlight.contains(requestId));
     }
 
     private final ConcurrentMap<Long, ScheduledFuture<?>> exitChaseFutures = new ConcurrentHashMap<>();
@@ -1971,7 +1971,7 @@ public class TradeExecutionService {
             var admission=adxAdmission.prepareBatch(orders,order->{
                 var saved=executeTrade(order,false,false);
                 // Register inside the admission transaction, before TRIGGERED rows become visible to recovery.
-                adxBatchEntriesInFlight.add(saved.getId());protectedIds.add(saved.getId());
+                preparedStrategyEntriesInFlight.add(saved.getId());protectedIds.add(saved.getId());
                 return saved;
             });
             if(!admission.created())return admission.requests();
@@ -1990,11 +1990,18 @@ public class TradeExecutionService {
             return completed;
         } finally {
             // Also clear registrations when admission rolls back. After a restart the existing conservative recovery applies.
-            protectedIds.forEach(adxBatchEntriesInFlight::remove);
+            protectedIds.forEach(preparedStrategyEntriesInFlight::remove);
         }
     }
 
     private TriggerTradeRequestEntity executePreparedTriggeredRequest(TriggerTradeRequestEntity saved) {
+        // Register before TRIGGERED becomes visible: recovery must not classify an active synchronous placement as orphaned.
+        boolean registered=preparedStrategyEntriesInFlight.add(saved.getId());
+        try{return executeOwnedPreparedTriggeredRequest(saved);}
+        finally{if(registered)preparedStrategyEntriesInFlight.remove(saved.getId());}
+    }
+
+    private TriggerTradeRequestEntity executeOwnedPreparedTriggeredRequest(TriggerTradeRequestEntity saved) {
         int claimed = triggerTradeRequestRepository.claimIfStatusEquals(saved.getId(),
                 TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION.name(),
                 TriggeredTradeStatus.TRIGGERED.name());
@@ -3284,6 +3291,9 @@ public class TradeExecutionService {
             if (result != null && result.getAttemptedPrice() == null) {
                 result.setAttemptedPrice(price);
             }
+            if(result!=null&&!result.isSuccess()&&result.getOrderId()==null&&orderId==null
+                    &&result.getRejectionReason()!=null&&result.getRejectionReason().startsWith("MSTOCK_")
+                    &&brokerService instanceof org.com.sharekhan.service.broker.MStockBrokerService)return result;
             if (result != null && !result.isSuccess() && result.isDefinitiveBrokerRejection()) {
                 return result;
             }
@@ -3430,6 +3440,8 @@ public class TradeExecutionService {
     }
 
     private boolean isEntrySignalStillValid(TriggeredTradeSetupEntity trigger) {
+        if(trigger!=null && org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trigger.getSource()))
+            return validThreeCandleEntry(trigger);
         if(trigger!=null && org.com.sharekhan.strategy.adxdmi.AdxDmiRules.premium(trigger.getSource()))
             return org.com.sharekhan.strategy.adxdmi.AdxDmiEntryAdmission.validDecision(org.com.sharekhan.strategy.adxdmi.AdxDmiEntryAdmission.decision(trigger),LocalDateTime.now(entryClock));
         if (trigger == null || !usesSpotEntryReference(trigger)) {

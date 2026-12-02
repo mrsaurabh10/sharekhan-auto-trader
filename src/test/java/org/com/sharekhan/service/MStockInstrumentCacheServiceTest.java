@@ -23,7 +23,7 @@ class MStockInstrumentCacheServiceTest {
                 repository,
                 mock(TokenStoreService.class),
                 mock(CryptoService.class),
-                mock(MStockProperties.class), mock(MStockInstrumentMasterWriter.class)));
+                mock(MStockProperties.class), mock(MStockInstrumentMasterWriter.class), mock(MStockOptionTickMetadata.class)));
         when(repository.count()).thenReturn(50_000L);
         when(repository.existsByExchangeTokenIsNotNull()).thenReturn(false);
         doReturn(true).when(service).refreshInstrumentMaster();
@@ -39,7 +39,7 @@ class MStockInstrumentCacheServiceTest {
                 repository,
                 mock(TokenStoreService.class),
                 mock(CryptoService.class),
-                mock(MStockProperties.class), mock(MStockInstrumentMasterWriter.class)));
+                mock(MStockProperties.class), mock(MStockInstrumentMasterWriter.class), mock(MStockOptionTickMetadata.class)));
         when(repository.count()).thenReturn(50_000L);
         when(repository.existsByExchangeTokenIsNotNull()).thenReturn(true);
         when(repository.latestFetchTime()).thenReturn(java.time.LocalDateTime.now());
@@ -53,7 +53,7 @@ class MStockInstrumentCacheServiceTest {
         var repository = mock(MStockInstrumentRepository.class);
         var writer = mock(MStockInstrumentMasterWriter.class);
         var service = spy(new MStockInstrumentCacheService(repository, mock(TokenStoreService.class),
-                mock(CryptoService.class), mock(MStockProperties.class), writer));
+                mock(CryptoService.class), mock(MStockProperties.class), writer, mock(MStockOptionTickMetadata.class)));
         when(repository.count()).thenReturn(50000L);
         when(repository.existsByExchangeTokenIsNotNull()).thenReturn(true);
         when(repository.latestFetchTime()).thenReturn(java.time.LocalDateTime.of(2026, 8, 13, 23, 9));
@@ -66,7 +66,7 @@ class MStockInstrumentCacheServiceTest {
     void failedDownloadNeverReplacesExistingMaster() {
         var writer = mock(MStockInstrumentMasterWriter.class);
         var service = new MStockInstrumentCacheService(mock(MStockInstrumentRepository.class),
-                mock(TokenStoreService.class), mock(CryptoService.class), mock(MStockProperties.class), writer);
+                mock(TokenStoreService.class), mock(CryptoService.class), mock(MStockProperties.class), writer, mock(MStockOptionTickMetadata.class));
         assertThat(service.refreshInstrumentMaster()).isFalse();
         org.mockito.Mockito.verifyNoInteractions(writer);
     }

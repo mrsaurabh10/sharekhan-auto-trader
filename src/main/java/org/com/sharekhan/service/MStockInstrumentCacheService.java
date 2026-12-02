@@ -40,6 +40,7 @@ public class MStockInstrumentCacheService {
     private final CryptoService cryptoService;
     private final MStockProperties mStockProperties;
     private final MStockInstrumentMasterWriter masterWriter;
+    private final MStockOptionTickMetadata optionTicks;
 
     public boolean refreshInstrumentMasterIfStale() {
         long rows = repository.count();
@@ -168,6 +169,13 @@ public class MStockInstrumentCacheService {
                     return DownloadResult.FAILED;
                 }
 
+                try {
+                    int enriched=optionTicks.enrich(records,credentials.apiKey(),credentials.accessToken());
+                    log.info("MStock option ticks verified against alternate master: {}",enriched);
+                }catch(IOException unavailable) {
+                    log.warn("MStock alternate tick metadata unavailable; preserving previous master");
+                    return DownloadResult.FAILED;
+                }
                 masterWriter.replace(records);
                 log.info("📥 Stored {} MStock instruments from script master.", records.size());
                 return DownloadResult.SUCCESS;

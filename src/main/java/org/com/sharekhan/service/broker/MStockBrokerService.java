@@ -78,23 +78,30 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
     private OrderPlacementResult place(TriggeredTradeSetupEntity trade, BrokerContext context, double price, Double trigger, boolean exit) {
         Session session; MStockInstrumentEntity instrument; Map<String,String> form;
         String key; int generation = 1; String tag;
+        String validationStage="MSTOCK_PRODUCT_UNSUPPORTED";
         try {
             rejectManagedProduct(trade);
+            validationStage="MSTOCK_ACCOUNT_OR_SESSION_UNAVAILABLE";
             session = session(trade, context);
-            if (!exit && !session.entryEnabled()) throw new IllegalArgumentException("Enable mStock trading before entry");
+            if (!exit && !session.entryEnabled()) return rejected("MSTOCK_TRADING_DISABLED",price);
+            validationStage="MSTOCK_EXACT_CONTRACT_UNAVAILABLE";
             instrument = instrument(trade);
+            validationStage="MSTOCK_CONTRACT_QUANTITY_INVALID";
             validateQuantity(trade, instrument);
+            validationStage="MSTOCK_TICK_OR_PRICE_INVALID";
             validatePrice(price, instrument);
             if (trigger != null) {
                 validatePrice(trigger, instrument);
                 if (TradeSide.isShort(trade) ? trigger < price : trigger > price)
                     throw new IllegalArgumentException("Stop-limit price is on the wrong side of the trigger");
             }
+            validationStage="MSTOCK_ORDER_PRODUCT_INVALID";
             if (!exit) {
                 if (TradeSide.isShort(trade) && (!Boolean.TRUE.equals(trade.getIntraday()) || derivative(instrument.getExchange())))
                     throw new IllegalArgumentException("Short entries require intraday cash equity");
                 trade.setBrokerExecutionProduct(TradeSide.isShort(trade) ? "MIS" : derivative(instrument.getExchange()) ? "NRML" : "CNC");
             }
+            validationStage="MSTOCK_SUBMISSION_PREFLIGHT_FAILED";
             trade.setBrokerSecurityId(instrument.getInstrumentKey());
             key = submissionKey(trade, exit);
             var old = submissions.latest(context.getBrokerCredentialsId(), key);
@@ -120,7 +127,7 @@ public class MStockBrokerService implements ModifiableEntryBrokerService, Trigge
             try { submissions.claim(tag, context.getBrokerCredentialsId(), key, generation); }
             catch (DataIntegrityViolationException duplicate) { return pending(UNKNOWN + tag, price); }
         } catch (Exception invalid) {
-            return rejected("mStock order not sent: verify account, session, contract, product, quantity and tick-aligned price", price);
+            return rejected(validationStage, price);
         }
         // No automatic authentication or POST retry: delivery can be ambiguous even after a server error.
         try {

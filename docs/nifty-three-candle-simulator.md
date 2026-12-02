@@ -375,3 +375,37 @@ This source-based policy also covers existing open Three Candles positions witho
 rewriting settings or historical prices. Exact traded-option price checks remain;
 underlying prices never become option fills. MCX fee estimation remains excluded
 from the equity fee model rather than inventing a tariff to unblock exits.
+
+
+### MStock live routing and frozen entry checks
+
+All generic Three Candles entry gates, including the shared retry loop, now use
+the immutable server decision's breakout/stop/window, the trusted underlying quote
+service, current ATM identity and exact full-size option book. A retracement from
+the request's entry snapshot does not invalidate an otherwise still-crossed
+breakout. The old raw-LTP snapshot comparison remains for unrelated sources.
+Prepared synchronous strategy requests register in-flight ownership before their
+TRIGGERED claim becomes visible, so orphan recovery cannot mark active placement
+as unknown; crash/unknown-delivery recovery remains conservative and never rearms
+historical rejected requests.
+
+MStock primary Type-A script-master responses can omit option tick_size. Before
+atomic master replacement, missing NFO/BFO CE/PE ticks may be filled only from the
+official Type-B master with identical exchange, instrument token, trading symbol,
+underlying name, expiry, strike, lot size and option segment. Explicit Type-A ticks
+are preserved. Conflicting/malformed/mismatched alternate rows are not trusted;
+failed alternate downloads preserve the previous database master. No tick is
+hardcoded or inferred from observed prices. This applies to daily refreshes as
+well as the existing administrator refresh endpoint.
+
+MStock pre-send failures expose bounded stage codes (disabled trading, account/
+session, exact contract, quantity, tick/price, product or submission preflight),
+never private exception text. Known local failures return without broker retries;
+unknown delivery and broker refusal semantics remain distinct. Live order routing
+still requires the account's explicit tradingEnabled=true. Enabling an account
+does not replay terminal/rejected requests or force strategy evaluation.
+
+Provider references: https://tradingapi.mstock.com/docs/v1/typeA/market-quote-and-instrument/
+and https://tradingapi.mstock.com/docs/v1/typeB/market-quote-and-instrument/.
+Dec2 read-only saved-session probes verified Type-A blank ticks and exact Type-B
+0.05 ticks for NFO64057/64061 andBFO822773.

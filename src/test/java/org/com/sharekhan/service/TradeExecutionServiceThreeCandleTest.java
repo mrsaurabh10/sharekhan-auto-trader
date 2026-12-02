@@ -36,6 +36,11 @@ class TradeExecutionServiceThreeCandleTest {
                 .strategyDecision("THREE_CANDLE_V1|MX|1|2026-11-30T19:00|CE|300.1|298.0").build();
         FnoMoverEntryRiskPolicy.Check check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);
         assertTrue(check.applies());assertTrue(check.allowed());
+        trade.setUseSpotForEntry(true);trade.setEntryPrice(300.4); // Retreated from the snapshot but still above frozen300.1 breakout.
+        var staleRaw=mock(org.com.sharekhan.cache.LtpCacheService.class);ReflectionTestUtils.setField(service,"ltpCacheService",staleRaw);
+        when(staleRaw.getLtp(1)).thenReturn(1d);
+        Boolean stillValid=ReflectionTestUtils.invokeMethod(service,"isEntrySignalStillValid",trade);assertTrue(stillValid);
+        verifyNoInteractions(staleRaw);
         var goodBook=quotes.getSharekhanSnapshot(2);when(quotes.getSharekhanSnapshot(2)).thenReturn(Optional.empty());
         check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);assertFalse(check.allowed());
         when(quotes.getSharekhanSnapshot(2)).thenReturn(goodBook);
@@ -47,6 +52,7 @@ class TradeExecutionServiceThreeCandleTest {
         ReflectionTestUtils.setField(service,"entryClock",Clock.fixed(instant.plusSeconds(240),NiftyThreeCandleRules.IST));
         check=ReflectionTestUtils.invokeMethod(service,"checkFnoEntryRisk",trade);assertFalse(check.allowed());
         assertEquals("THREE_CANDLE_SIGNAL_EXPIRED_OR_INVALID",check.reason());
+        assertFalse((Boolean)ReflectionTestUtils.invokeMethod(service,"isEntrySignalStillValid",trade));
         verifyNoInteractions(broker);
     }
     @Test void fixedUnderlyingTargetsNeverApplyAnEquityPremiumFloorDuringExitOrChase() {
@@ -57,6 +63,19 @@ class TradeExecutionServiceThreeCandleTest {
             Double price=ReflectionTestUtils.invokeMethod(service,"applySpotTargetExitFloor",t,21.8,"TARGET_HIT");assertEquals(21.8,price);
             price=ReflectionTestUtils.invokeMethod(service,"applySpotTargetExitFloor",t,21.8,"EXIT_CHASE");assertEquals(21.8,price);
         }
+    }
+
+    @Test void synchronousStrategySubmissionIsProtectedFromOrphanRecoveryUntilCompletion() {
+        var service=mock(TradeExecutionService.class,CALLS_REAL_METHODS);var repo=mock(org.com.sharekhan.repository.TriggerTradeRequestRepository.class);
+        ReflectionTestUtils.setField(service,"triggerTradeRequestRepository",repo);
+        ReflectionTestUtils.setField(service,"preparedStrategyEntriesInFlight",java.util.concurrent.ConcurrentHashMap.newKeySet());
+        ReflectionTestUtils.setField(service,"brokerTriggerEntriesInFlight",java.util.concurrent.ConcurrentHashMap.newKeySet());
+        var request=TriggerTradeRequestEntity.builder().id(99L).status(org.com.sharekhan.enums.TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION).build();
+        when(repo.claimIfStatusEquals(99L,"PLACED_PENDING_CONFIRMATION","TRIGGERED")).thenAnswer(c->{
+            assertTrue(service.isBrokerTriggerEntryInFlight(99L));throw new EntryNotReadyException("Controlled claim failure; no submission");
+        });
+        assertThrows(EntryNotReadyException.class,()->ReflectionTestUtils.invokeMethod(service,"executePreparedTriggeredRequest",request));
+        assertFalse(service.isBrokerTriggerEntryInFlight(99L));
     }
 
 }
