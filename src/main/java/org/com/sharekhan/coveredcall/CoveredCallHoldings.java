@@ -21,10 +21,29 @@ public class CoveredCallHoldings {
   private final CryptoService crypto;
   private final org.com.sharekhan.repository.ScriptMasterRepository scripts;
 
+  /** Broker-reported categories remain separate: they can overlap current-day positions. */
+  public record Settlement(
+      long receivable,
+      long pool,
+      long brokerAvailable,
+      long investment,
+      long encumbered,
+      boolean tradingAllowed) {}
+
   public record Holding(
-      String symbol, long settled, long eligible, Double averagePrice, long deliveryPositions) {
+      String symbol,
+      long settled,
+      long eligible,
+      Double averagePrice,
+      long deliveryPositions,
+      Settlement settlement) {
     public Holding(String symbol, long settled, long eligible, Double averagePrice) {
-      this(symbol, settled, eligible, averagePrice, 0);
+      this(symbol, settled, eligible, averagePrice, 0, null);
+    }
+
+    public Holding(
+        String symbol, long settled, long eligible, Double averagePrice, long deliveryPositions) {
+      this(symbol, settled, eligible, averagePrice, deliveryPositions, null);
     }
   }
 
@@ -114,7 +133,19 @@ public class CoveredCallHoldings {
       double cost = row.optDouble("holdPrice", Double.NaN);
       result.put(
           symbol,
-          new Holding(symbol, dp, eligible, Double.isFinite(cost) && cost > 0 ? cost : null));
+          new Holding(
+              symbol,
+              dp,
+              eligible,
+              Double.isFinite(cost) && cost > 0 ? cost : null,
+              0,
+              new Settlement(
+                  optionalQuantity(row, "receivable"),
+                  optionalQuantity(row, "pool"),
+                  available,
+                  optionalQuantity(row, "invstQty"),
+                  encumbered,
+                  "Y".equalsIgnoreCase(row.optString("tradingAllowed")))));
     }
     return List.copyOf(result.values());
   }
@@ -165,7 +196,12 @@ public class CoveredCallHoldings {
           result.put(
               symbol,
               new Holding(
-                  symbol, base.settled(), Math.max(0, Math.addExact(base.eligible(), day)), null));
+                  symbol,
+                  base.settled(),
+                  Math.max(0, Math.addExact(base.eligible(), day)),
+                  null,
+                  base.deliveryPositions(),
+                  base.settlement()));
         continue;
       }
       int code = cashCode.apply(symbol);
@@ -218,7 +254,8 @@ public class CoveredCallHoldings {
               base.settled(),
               eligible,
               cost != null && Double.isFinite(cost) ? cost : null,
-              added));
+              added,
+              base.settlement()));
     }
     return List.copyOf(result.values());
   }

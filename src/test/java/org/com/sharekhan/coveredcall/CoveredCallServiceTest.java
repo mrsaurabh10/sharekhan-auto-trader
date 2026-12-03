@@ -270,4 +270,27 @@ class CoveredCallServiceTest {
     verify(books).book(11, "NC", true, 350);
     verify(books).book(22, "NF", false, 700);
   }
+
+  @Test
+  void ownedInventoryExposesSettlementBreakdownAndKeepsAvailabilitySeparate() {
+    when(holdings.load(broker))
+        .thenReturn(
+            List.of(
+                new CoveredCallHoldings.Holding(
+                    "POLICYBZR",
+                    0,
+                    0,
+                    1181.89,
+                    0,
+                    new CoveredCallHoldings.Settlement(350, 0, 350, 0, 0, true))));
+    var row = service.inventory(2L).getFirst();
+    assertThat(row)
+        .containsEntry("receivableShares", 350L)
+        .containsEntry("brokerReportedQuantity", 350L)
+        .containsEntry("poolShares", 0L)
+        .containsEntry("available", 0L)
+        .containsEntry("reserved", 0L)
+        .containsEntry("tradingAllowed", true);
+    verifyNoInteractions(execution);
+  }
 }

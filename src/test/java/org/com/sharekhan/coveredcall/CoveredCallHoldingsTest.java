@@ -232,4 +232,45 @@ class CoveredCallHoldingsTest {
                 .eligible())
         .isZero();
   }
+
+  @Test
+  void unsettledBrokerQuantitiesAreVisibleWithoutBecomingSettledCoverage() {
+    var pending =
+        row()
+            .put("dp", 0)
+            .put("aval", 350)
+            .put("pledge", 0)
+            .put("dpmarginQty", 0)
+            .put("receivable", 350)
+            .put("pool", 0)
+            .put("invstQty", 0);
+    var h = CoveredCallHoldings.parse(response(pending), 123L).getFirst();
+    assertThat(h.settled()).isZero();
+    assertThat(h.eligible()).isZero();
+    assertThat(h.settlement().receivable()).isEqualTo(350);
+    assertThat(h.settlement().brokerAvailable()).isEqualTo(350);
+    assertThat(h.settlement().pool()).isZero();
+    var nextDay = delivery().put("buyQty", 0).put("netQty", 350).put("openQty", 350);
+    var merged = merge(response(pending), response(nextDay), response()).getFirst();
+    assertThat(merged.eligible()).isZero();
+    assertThat(merged.settlement()).isEqualTo(h.settlement());
+  }
+
+  @Test
+  void deliveryMergePreservesBrokerBreakdownWithoutAddingReceivablesTwice() {
+    var base =
+        row()
+            .put("dp", 0)
+            .put("aval", 350)
+            .put("pledge", 0)
+            .put("dpmarginQty", 0)
+            .put("receivable", 350)
+            .put("pool", 0)
+            .put("invstQty", 350);
+    var h = merge(response(base), response(delivery()), response(fill())).getFirst();
+    assertThat(h.eligible()).isEqualTo(350);
+    assertThat(h.deliveryPositions()).isEqualTo(350);
+    assertThat(h.settlement().receivable()).isEqualTo(350);
+    assertThat(h.settlement().investment()).isEqualTo(350);
+  }
 }

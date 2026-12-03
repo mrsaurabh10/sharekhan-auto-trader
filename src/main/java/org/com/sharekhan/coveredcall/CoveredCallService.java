@@ -152,6 +152,14 @@ public class CoveredCallService {
               Map<String, Object> row = new LinkedHashMap<>();
               row.put("symbol", h.symbol());
               row.put("settled", h.settled());
+              if (h.settlement() != null) {
+                row.put("receivableShares", h.settlement().receivable());
+                row.put("poolShares", h.settlement().pool());
+                row.put("brokerReportedQuantity", h.settlement().brokerAvailable());
+                row.put("investmentQuantity", h.settlement().investment());
+                row.put("encumberedShares", h.settlement().encumbered());
+                row.put("tradingAllowed", h.settlement().tradingAllowed());
+              }
               row.put("deliveryPositions", h.deliveryPositions());
               row.put("eligible", h.eligible());
               row.put("reserved", reserved);

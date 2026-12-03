@@ -85,3 +85,11 @@ freshness is restored. This survives application restarts and expired market-dat
 sessions. A restart cannot recover prices that were never saved: reconnect the
 market-data session once to obtain a missing quote. The page never automatically
 logs in, refreshes credentials or substitutes a trade fill for LTP.
+
+
+The holdings API also exposes the broker's separate Receivable, Pool, Investment,
+Available Quantity, encumbered quantity and trading-allowed fields. The page shows
+receivable shares as awaiting settlement alongside covered-call eligibility.
+These categories are informational and are not added together or used to increase
+coverage: current-day positions can overlap them. A zero eligible quantity does
+not by itself mean the broker reports zero shares in all categories.
