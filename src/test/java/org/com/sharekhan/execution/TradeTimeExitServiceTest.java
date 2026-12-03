@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class TradeTimeExitServiceTest {
     static final LocalDateTime START=LocalDateTime.of(2026,11,12,10,0);
     @Autowired TradeTimeExitService timer;
+    @org.springframework.boot.test.mock.mockito.MockBean
+    org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy threeCandlePolicy;
     @Autowired LtpCacheService prices;
     @Autowired TriggeredTradeSetupRepository trades;
     @Autowired BrokerCredentialsRepository brokers;
@@ -112,5 +114,33 @@ class TradeTimeExitServiceTest {
             gate.countDown();assertTrue(a.get(15,TimeUnit.SECONDS));assertTrue(b.get(15,TimeUnit.SECONDS));
         }
         var count=new org.springframework.transaction.support.TransactionTemplate(transactions).execute(tx->em.createQuery("select count(s) from TradeTimeExitState s",Long.class).getSingleResult());assertEquals(1L,count);
+    }
+
+    void threeCandleGroup() {
+        for(var t:group){t.setSource("strategy:THREE_CANDLE_ATM");t.setSymbol("NIFTY");t.setSpotScripCode(20000);
+            t.setEntryAt(START.plusSeconds(17));t.getExecutionSettings().setTimeExitGroupId("THREE_CANDLE_15M:test");trades.saveAndFlush(t);}
+        org.mockito.Mockito.when(threeCandlePolicy.history(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.Evidence(true,null));
+    }
+    @Test void threeCandleWaitsForAlignedCloseAndPersistsTimeout() {
+        threeCandleGroup();assertFalse(observe(0,null,START.plusMinutes(15).plusSeconds(17)));
+        assertFalse(observe(0,null,START.plusMinutes(19).plusSeconds(59)));
+        assertTrue(observe(0,null,START.plusMinutes(20)));
+        assertTrue(observe(1,120d,START.plusMinutes(25)));
+    }
+    @Test void threeCandleHalfRBetweenFifteenMinutesAndAlignedCloseCounts() {
+        threeCandleGroup();assertFalse(observe(0,110d,START.plusMinutes(18)));
+        assertFalse(observe(1,100d,START.plusMinutes(20)));
+    }
+    @Test void threeCandleHistoryRestoresProgressAfterRestart() {
+        threeCandleGroup();org.mockito.Mockito.when(threeCandlePolicy.history(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.Evidence(true,START.plusMinutes(10)));
+        assertFalse(observe(0,100d,START.plusMinutes(20)));assertFalse(observe(1,100d,START.plusMinutes(25)));
+    }
+    @Test void threeCandleAmbiguousHistoryCannotForceTimeout() {
+        threeCandleGroup();org.mockito.Mockito.when(threeCandlePolicy.history(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.Evidence(false,null));
+        assertFalse(observe(0,null,START.plusMinutes(20)));
+        assertEquals(TriggeredTradeStatus.EXECUTED,trades.findById(group.getFirst().getId()).orElseThrow().getStatus());
     }
 }

@@ -22,6 +22,8 @@ public class TradeTimeExitService {
     private final EntityManager em;
     private final TriggeredTradeSetupRepository trades;
     private final LtpCacheService prices;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy threeCandlePolicy;
 
     @Transactional
     public boolean observeFromCache(Long id) {
@@ -39,6 +41,11 @@ public class TradeTimeExitService {
         var observation=code==null?null:prices.getPriceObservation(code);
         // Sample production time after the cache read; DB latency/new ticks must not make fresh observations appear future-dated.
         var now=fixedNow==null?LocalDateTime.now(ZoneId.of("Asia/Kolkata")):fixedNow;
+        if(org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.owns(trade)) {
+            if(threeCandlePolicy==null)return false;
+            var trusted=threeCandlePolicy.observation(trade,now);
+            return observe(id,trusted.price(),trusted.at(),now);
+        }
         return observe(id,observation==null?null:observation.price(),observation==null?null:observation.observedAt(),now);
     }
 
@@ -65,15 +72,24 @@ public class TradeTimeExitService {
         String key=identity(trade);
         var state=em.find(TradeTimeExitState.class,key,LockModeType.PESSIMISTIC_WRITE);
         if(state==null){state=new TradeTimeExitState();state.setId(key);state.setStartedAt(start);em.persist(state);}
-        var deadline=state.getStartedAt().plusMinutes(c.getTimeExitMinutes());
-        // Only a fresh observation from after the first fill and strictly before the deadline counts.
+        boolean threeCandle=org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.owns(trade);
+        var deadline=threeCandle
+                ?org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.deadline(state.getStartedAt(),c.getTimeExitMinutes())
+                :state.getStartedAt().plusMinutes(c.getTimeExitMinutes());
+        // Observe only fresh post-fill prices. Aligned candle decisions include their closing timestamp; other timers retain strict deadlines.
         if(state.getTimedOutAt()==null && state.getProgressReachedAt()==null && c.getTimeExitProgressPrice()!=null
                 && price!=null && Double.isFinite(price) && price>0 && observedAt!=null
                 && !observedAt.isBefore(state.getStartedAt()) && !observedAt.isAfter(now)
-                && !observedAt.isBefore(now.minusSeconds(5)) && observedAt.isBefore(deadline)
+                && !observedAt.isBefore(now.minusSeconds(5)) && (threeCandle?!observedAt.isAfter(deadline):observedAt.isBefore(deadline))
                 && (c.getTimeExitProgressDirection()==TradeExecutionSettings.Direction.ABOVE
                     ? price+1e-8>=c.getTimeExitProgressPrice() : price-1e-8<=c.getTimeExitProgressPrice()))
             state.setProgressReachedAt(observedAt);
+        if(threeCandle && state.getProgressReachedAt()==null && !now.isBefore(deadline)) {
+            if(threeCandlePolicy==null)return false;
+            var evidence=threeCandlePolicy.history(trade,state.getStartedAt(),deadline);
+            if(evidence.progressAt()!=null)state.setProgressReachedAt(evidence.progressAt());
+            else if(!evidence.ready())return false; // Missing/ambiguous bars must not manufacture a timeout.
+        }
         if(state.getProgressReachedAt()==null && !now.isBefore(deadline))state.setTimedOutAt(deadline);
         if(state.getTimedOutAt()==null)return false;
         // Claim every remaining leg atomically. Preserve SL/manual exits and any already placed sell.

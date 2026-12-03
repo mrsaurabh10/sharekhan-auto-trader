@@ -32,6 +32,8 @@ public class ThreeCandleInstrumentStrategy {
     private final StrategySupport support;
     private final NseMarketCalendar calendar;
     private final StrategyRunCoordinator runs;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private ThreeCandleTimeExitPolicy timeExitPolicy;
     private Clock clock=Clock.system(NiftyThreeCandleRules.IST);
     private static final Set<TriggeredTradeStatus> FLAT=Set.of(TriggeredTradeStatus.EXITED_SUCCESS,TriggeredTradeStatus.COMPLETED,
             TriggeredTradeStatus.CANCELLED,TriggeredTradeStatus.REJECTED,TriggeredTradeStatus.FAILED);
@@ -126,6 +128,7 @@ public class ThreeCandleInstrumentStrategy {
             return waiting(request,bookReason+"; scrip="+option.getScripCode()+"; required="+required+" "+ThreeCandleEntryGuard.bookQuantityUnit(option.getExchange())
                     +"; askQuantity="+(book==null?null:book.getAskQuantity())+"; bookAt="+(book==null?null:book.getLastBookAt())+"; checkedAt="+at);
         }
+        if(timeExitPolicy!=null)timeExitPolicy.configure(request,trigger);
         var trade=support.executeTriggeredTrade(trigger);
         return StrategyApplyResponse.builder().templateId(NiftyThreeCandleRules.TEMPLATE).symbol(instrument.symbol()).direction(signal.side())
                 .status("triggered").message("ATM "+signal.side()+" entry requested; fixed C3 underlying stop and 1R target; selected broker execution applies.")
