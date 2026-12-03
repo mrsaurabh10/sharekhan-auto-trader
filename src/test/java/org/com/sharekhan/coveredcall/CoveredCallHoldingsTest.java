@@ -26,9 +26,9 @@ class CoveredCallHoldingsTest {
   }
 
   @Test
-  void onlySettledUnencumberedAvailableSharesCount() {
+  void unencumberedSettledAndBrokerAvailableReceivablesCount() {
     var h = CoveredCallHoldings.parse(response(row()), 123L).getFirst();
-    assertThat(h.eligible()).isEqualTo(550);
+    assertThat(h.eligible()).isEqualTo(850);
     assertThat(h.settled()).isEqualTo(700);
     assertThat(h.averagePrice()).isEqualTo(1190);
   }
@@ -102,7 +102,7 @@ class CoveredCallHoldingsTest {
                     response(row().put("dpemfnetQty", 400).put("emfaval", 400)), 123L)
                 .getFirst()
                 .eligible())
-        .isEqualTo(150);
+        .isEqualTo(450);
   }
 
   JSONObject delivery() {
@@ -168,7 +168,7 @@ class CoveredCallHoldingsTest {
     var nextDay =
         delivery().put("buyQty", 0).put("netQty", 350).put("openQty", 350).put("dpQty", 350);
     assertThat(merge(response(base), response(nextDay), response()).getFirst().eligible())
-        .isEqualTo(350);
+        .isEqualTo(700);
   }
 
   @Test
@@ -234,7 +234,7 @@ class CoveredCallHoldingsTest {
   }
 
   @Test
-  void unsettledBrokerQuantitiesAreVisibleWithoutBecomingSettledCoverage() {
+  void brokerAvailableReceivablesCoverWithoutBeingReportedAsSettled() {
     var pending =
         row()
             .put("dp", 0)
@@ -246,13 +246,13 @@ class CoveredCallHoldingsTest {
             .put("invstQty", 0);
     var h = CoveredCallHoldings.parse(response(pending), 123L).getFirst();
     assertThat(h.settled()).isZero();
-    assertThat(h.eligible()).isZero();
+    assertThat(h.eligible()).isEqualTo(350);
     assertThat(h.settlement().receivable()).isEqualTo(350);
     assertThat(h.settlement().brokerAvailable()).isEqualTo(350);
     assertThat(h.settlement().pool()).isZero();
     var nextDay = delivery().put("buyQty", 0).put("netQty", 350).put("openQty", 350);
     var merged = merge(response(pending), response(nextDay), response()).getFirst();
-    assertThat(merged.eligible()).isZero();
+    assertThat(merged.eligible()).isEqualTo(350);
     assertThat(merged.settlement()).isEqualTo(h.settlement());
   }
 
@@ -272,5 +272,81 @@ class CoveredCallHoldingsTest {
     assertThat(h.deliveryPositions()).isEqualTo(350);
     assertThat(h.settlement().receivable()).isEqualTo(350);
     assertThat(h.settlement().investment()).isEqualTo(350);
+  }
+
+  @Test
+  void receivableCoverageIsCappedAndPoolFinancingAndPledgesDoNotCount() {
+    var base =
+        row()
+            .put("dp", 0)
+            .put("aval", 100)
+            .put("receivable", 350)
+            .put("pool", 350)
+            .put("pledge", 0)
+            .put("dpmarginQty", 0)
+            .put("marginQty", 0);
+    assertThat(CoveredCallHoldings.parse(response(base), 123L).getFirst().eligible())
+        .isEqualTo(100);
+    assertThat(
+            CoveredCallHoldings.parse(
+                    response(new JSONObject(base.toString()).put("aval", 350).put("receivable", 0)),
+                    123L)
+                .getFirst()
+                .eligible())
+        .isZero();
+    for (String restriction : java.util.List.of("pledge", "dpmarginQty", "marginQty", "emfaval")) {
+      var blocked = new JSONObject(base.toString()).put("aval", 350).put(restriction, 350);
+      assertThat(CoveredCallHoldings.parse(response(blocked), 123L).getFirst().eligible()).isZero();
+    }
+    assertThat(
+            CoveredCallHoldings.parse(
+                    response(new JSONObject(base.toString()).put("tradingAllowed", "N")), 123L)
+                .getFirst()
+                .eligible())
+        .isZero();
+  }
+
+  @Test
+  void additionalConfirmedBuysCountWhenBrokerQuantitySeparatelyReportsThem() {
+    var base =
+        row()
+            .put("dp", 0)
+            .put("aval", 700)
+            .put("receivable", 350)
+            .put("pledge", 0)
+            .put("dpmarginQty", 0)
+            .put("pool", 0);
+    var p = delivery().put("openQty", 350).put("netQty", 700);
+    assertThat(merge(response(base), response(p), response(fill())).getFirst().eligible())
+        .isEqualTo(700);
+    // Without a separate broker quantity, pending holdings may overlap today's position.
+    base.put("aval", 350);
+    assertThat(merge(response(base), response(p), response(fill())).getFirst().eligible())
+        .isEqualTo(350);
+    base.put("dp", 700).put("receivable", 0).put("aval", 700);
+    assertThat(merge(response(base), response(delivery()), response(fill())).getFirst().eligible())
+        .isEqualTo(1050);
+  }
+
+  @Test
+  void overlappingDayPositionCannotBypassReceivableAvailabilityOrFinancing() {
+    var base =
+        row()
+            .put("dp", 0)
+            .put("aval", 100)
+            .put("receivable", 350)
+            .put("pool", 0)
+            .put("pledge", 0)
+            .put("dpmarginQty", 0)
+            .put("marginQty", 0);
+    assertThat(merge(response(base), response(delivery()), response(fill())).getFirst().eligible())
+        .isEqualTo(100);
+    base.put("aval", 350).put("emfaval", 350);
+    assertThat(merge(response(base), response(delivery()), response(fill())).getFirst().eligible())
+        .isZero();
+    base.put("emfaval", 0).put("receivable", 0).put("dp", 350);
+    var carry = delivery().put("buyQty", 0).put("openQty", 350);
+    assertThat(merge(response(base), response(carry), response()).getFirst().eligible())
+        .isEqualTo(350);
   }
 }

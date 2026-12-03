@@ -126,9 +126,11 @@ public class CoveredCallHoldings {
       long financed =
           Math.max(optionalQuantity(row, "dpemfnetQty"), optionalQuantity(row, "emfaval"));
       encumbered = Math.addExact(encumbered, financed);
+      long receivable = optionalQuantity(row, "receivable");
+      long owned = Math.addExact(dp, receivable);
       long eligible =
           "Y".equalsIgnoreCase(row.optString("tradingAllowed"))
-              ? Math.max(0, Math.min(available, dp - encumbered))
+              ? Math.max(0, Math.min(available, Math.subtractExact(owned, encumbered)))
               : 0;
       double cost = row.optDouble("holdPrice", Double.NaN);
       result.put(
@@ -140,7 +142,7 @@ public class CoveredCallHoldings {
               Double.isFinite(cost) && cost > 0 ? cost : null,
               0,
               new Settlement(
-                  optionalQuantity(row, "receivable"),
+                  receivable,
                   optionalQuantity(row, "pool"),
                   available,
                   optionalQuantity(row, "invstQty"),
@@ -151,7 +153,8 @@ public class CoveredCallHoldings {
   }
 
   /**
-   * Only today's net delivery buys are added: carry/DP/receivable quantities are never added again.
+   * Adds verified current-day purchases only to the extent they are not already in holdings.
+   * Ambiguous overlap with receivables is conservatively counted once.
    */
   static List<Holding> mergeDelivery(
       JSONObject holdings,
@@ -240,13 +243,30 @@ public class CoveredCallHoldings {
         throw new IllegalArgumentException("Delivery position does not match today's fills");
       long added = Math.max(0, Math.min(net, day));
       if (added == 0) continue;
-      long eligible = Math.addExact(base.eligible(), added);
+      long overlap = 0;
+      if (base.settlement() != null) {
+        var settlement = base.settlement();
+        long reportedCategories =
+            Math.addExact(
+                Math.addExact(base.settled(), settlement.receivable()),
+                Math.addExact(settlement.pool(), settlement.encumbered()));
+        long separatelyReported =
+            Math.max(0, Math.subtractExact(settlement.brokerAvailable(), reportedCategories));
+        overlap =
+            Math.min(
+                settlement.receivable(),
+                Math.max(0, Math.subtractExact(added, separatelyReported)));
+      }
+      long incremental = Math.subtractExact(added, overlap);
+      long eligible = Math.addExact(base.eligible(), incremental);
       Double cost =
-          knownCost && sells == 0 && (base.eligible() == 0 || base.averagePrice() != null)
-              ? ((base.eligible() == 0 ? 0 : base.eligible() * base.averagePrice())
-                      + added * (buyValue / buys))
-                  / eligible
-              : null;
+          incremental == 0
+              ? base.averagePrice()
+              : knownCost && sells == 0 && (base.eligible() == 0 || base.averagePrice() != null)
+                  ? ((base.eligible() == 0 ? 0 : base.eligible() * base.averagePrice())
+                          + incremental * (buyValue / buys))
+                      / eligible
+                  : null;
       result.put(
           symbol,
           new Holding(

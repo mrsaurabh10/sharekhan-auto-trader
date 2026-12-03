@@ -279,7 +279,7 @@ class CoveredCallServiceTest {
                 new CoveredCallHoldings.Holding(
                     "POLICYBZR",
                     0,
-                    0,
+                    350,
                     1181.89,
                     0,
                     new CoveredCallHoldings.Settlement(350, 0, 350, 0, 0, true))));
@@ -288,9 +288,34 @@ class CoveredCallServiceTest {
         .containsEntry("receivableShares", 350L)
         .containsEntry("brokerReportedQuantity", 350L)
         .containsEntry("poolShares", 0L)
-        .containsEntry("available", 0L)
+        .containsEntry("available", 350L)
         .containsEntry("reserved", 0L)
         .containsEntry("tradingAllowed", true);
     verifyNoInteractions(execution);
+  }
+
+  @Test
+  void receivablesSatisfyOneLotPreviewButCannotBeReservedTwice() {
+    when(holdings.load(broker))
+        .thenReturn(
+            List.of(
+                new CoveredCallHoldings.Holding(
+                    "POLICYBZR",
+                    0,
+                    350,
+                    1181.89,
+                    0,
+                    new CoveredCallHoldings.Settlement(350, 0, 350, 0, 0, true))));
+    assertThat(service.preview(order("receivable-key-1111")))
+        .containsEntry("available", 350L)
+        .containsEntry("missing", 0L)
+        .containsEntry("receivableShares", 350L);
+    service.submit(order("receivable-key-1111"), false);
+    assertThatThrownBy(() -> service.submit(order("receivable-key-2222"), false))
+        .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    verify(execution, times(1)).executeTriggeredTrade(any());
+    assertThat(service.preview(order("receivable-key-3333")))
+        .containsEntry("available", 0L)
+        .containsEntry("missing", 350L);
   }
 }

@@ -188,6 +188,7 @@ public class CoveredCallService {
     result.put("units", units);
     result.put("available", available);
     result.put("missing", Math.max(0, units - available));
+    result.put("receivableShares", holding.getOrDefault("receivableShares", 0L));
     result.put("averagePrice", available >= units ? holding.get("averagePrice") : null);
     result.put("stockQuote", quote(s, true, Math.max(1, units - available)));
     result.put("callQuote", quote(c, false, units));
