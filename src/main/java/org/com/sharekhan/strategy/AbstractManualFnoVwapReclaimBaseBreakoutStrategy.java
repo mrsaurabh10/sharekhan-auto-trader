@@ -191,7 +191,7 @@ abstract class AbstractManualFnoVwapReclaimBaseBreakoutStrategy implements Strat
             return;
         }
         unavailableAlertedAt.put(key, now);
-        telegramNotificationService.sendTradeMessageForUser(userId,
+        telegramNotificationService.sendTradeMessageForBroker(userId, key.brokerCredentialsId(),
                 "F&O strategy polling unavailable",
                 "Template: " + metadata.id() + "\nSymbol: " + symbol + "\nReason: " + reason
                         + "\nThe strategy will keep checking; this alert repeats at most every five minutes.");

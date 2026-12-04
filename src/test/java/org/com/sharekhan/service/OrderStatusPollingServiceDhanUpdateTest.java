@@ -187,7 +187,7 @@ class OrderStatusPollingServiceDhanUpdateTest {
         assertThat(trade.getReason()).isEqualTo("DHAN_ORDER_RECONCILIATION_REQUIRED");
         clearInvocations(trades);setTime(morning.plusSeconds(120));tasks.getFirst().run();verify(trades,never()).findById(anyLong());verify(broker,times(2)).fetchOrderStatus(any(),any(),eq("12345"));
         setTime(morning.plusSeconds(360));tasks.getFirst().run();verify(broker,times(3)).fetchOrderStatus(any(),any(),eq("12345"));
-        verify(notifications,times(1)).sendTradeMessageForUser(eq(4L),eq("Dhan order needs reconciliation"),anyString());
+        verify(notifications,times(1)).sendTradeMessageForBroker(eq(4L), any(),eq("Dhan order needs reconciliation"),anyString());
         assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION);
     }
     @Test void finalSessionReconciliationStopsTimerAndStillAcceptsConfirmedStreamFill() {
@@ -204,7 +204,7 @@ class OrderStatusPollingServiceDhanUpdateTest {
         service.monitorOrderStatus(trade);service.onDhanStreamConnected(new DhanOrderStreamConnectedEvent(7L));
         assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_FAILED);
         assertThat(trade.getReason()).isEqualTo("EXIT_BROKER_ORDER_INACTIVE");
-        verify(notifications,never()).sendTradeMessageForUser(eq(4L),eq("Dhan order needs reconciliation"),anyString());
+        verify(notifications,never()).sendTradeMessageForBroker(eq(4L), any(),eq("Dhan order needs reconciliation"),anyString());
     }
     @Test void suspendedSessionOrPartialExitDoesNotResumeFrequentPollingAfterRestart() {
         trade.setReason("DHAN_SESSION_RECONCILIATION_REQUIRED");service.monitorOrderStatus(trade);assertThat(tasks).isEmpty();

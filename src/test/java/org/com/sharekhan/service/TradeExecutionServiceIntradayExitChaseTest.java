@@ -105,7 +105,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
     void immediateExitNotifiesOwnerWithActualFillAndCalculatedPnlExactlyOnce() {
         assertThat(immediateExit("Fully Executed", 41.5, 1).isSuccess()).isTrue();
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(notifications).sendTradeMessageForUser(eq(1L), eq("Trade Exited ✅"), body.capture());
+        verify(notifications).sendTradeMessageForBroker(eq(1L), any(), eq("Trade Exited ✅"), body.capture());
         assertThat(body.getValue()).contains("TradeId: 10265", "OrderId: exit-123", "Status: EXITED_SUCCESS",
                 "Entry: 48.1", "Exit: 41.5", "PnL: -3300.0", "Reason: MCX_AVERAGING_DAILY_LOSS");
         verifyNoMoreInteractions(notifications);
@@ -140,7 +140,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
             verifyNoInteractions(notifications);
             org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()
                     .forEach(org.springframework.transaction.support.TransactionSynchronization::afterCommit);
-            verify(notifications).sendTradeMessageForUser(eq(1L), eq("Trade Exited ✅"), anyString());
+            verify(notifications).sendTradeMessageForBroker(eq(1L), any(), eq("Trade Exited ✅"), anyString());
         } finally {
             org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
         }
@@ -150,7 +150,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
     void immediateProfitableStockBazaariExitKeepsExistingOperatorAction() {
         trade.setSource("StockBazaari");
         immediateExit("Fully Executed", 50.0, 1);
-        verify(notifications).sendTradeMessageForUser(eq(1L), eq("StockBazaari Profit Hit ✅"),
+        verify(notifications).sendTradeMessageForBroker(eq(1L), any(), eq("StockBazaari Profit Hit ✅"),
                 contains("PnL: 950.0"), eq("disable-stockbazaari:1"));
         verifyNoMoreInteractions(notifications);
     }
@@ -158,7 +158,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
     @Test
     void telegramFailureDoesNotUndoConfirmedExit() {
         doThrow(new RuntimeException("unavailable")).when(notifications)
-                .sendTradeMessageForUser(anyLong(), anyString(), anyString());
+                .sendTradeMessageForBroker(anyLong(), any(), anyString(), anyString());
         assertThat(immediateExit("Fully Executed", 41.5, 1).isSuccess()).isTrue();
         verify(trades).markExitedWithPNL(eq(trade.getId()), eq(TriggeredTradeStatus.EXITED_SUCCESS),
                 eq(41.5), any(), eq(-3300.0), any(), any());
@@ -339,7 +339,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
         service.startIntradayExitChase(trade);
         tick.run();
         verify(future).cancel(false);
-        verify(notifications).sendTradeMessageForUser(eq(1L), anyString(), contains("did not accept"));
+        verify(notifications).sendTradeMessageForBroker(eq(1L), any(), anyString(), contains("did not accept"));
         assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_ORDER_PLACED);
         assertThat(trade.getExitedAt()).isNull();
     }
@@ -350,7 +350,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
         service.startIntradayExitChase(trade);
         tick.run();
         verify(future).cancel(false);
-        verify(notifications).sendTradeMessageForUser(eq(1L), anyString(), contains("REJECTED"));
+        verify(notifications).sendTradeMessageForBroker(eq(1L), any(), anyString(), contains("REJECTED"));
         verify(broker, never()).modifyEntryOrder(any(), any(), anyString(), anyDouble());
         verify(broker, never()).placeExitOrder(any(), any(), anyDouble());
     }
@@ -361,7 +361,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
         at(start.plusSeconds(300));
         tick.run();
         verify(future).cancel(false);
-        verify(notifications).sendTradeMessageForUser(eq(1L), anyString(), contains("deadline"));
+        verify(notifications).sendTradeMessageForBroker(eq(1L), any(), anyString(), contains("deadline"));
         assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_ORDER_PLACED);
         assertThat(trade.getExitedAt()).isNull();
         verify(broker, never()).modifyEntryOrder(any(), any(), anyString(), anyDouble());
@@ -437,7 +437,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
         at(start);
         tick.run();
         verify(future).cancel(false);
-        verify(notifications).sendTradeMessageForUser(eq(1L), anyString(), contains("deadline"));
+        verify(notifications).sendTradeMessageForBroker(eq(1L), any(), anyString(), contains("deadline"));
         verify(broker, never()).modifyEntryOrder(any(), any(), anyString(), anyDouble());
     }
 
@@ -448,7 +448,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
         when(broker.fetchOrderStatus(any(),any(),anyString())).thenReturn(null);
         tick.run();verify(broker,never()).modifyEntryOrder(any(),any(),anyString(),anyDouble());
         at(start.plusSeconds(300));tick.run();verify(future).cancel(false);
-        verify(notifications).sendTradeMessageForUser(eq(1L),anyString(),contains("deadline"));
+        verify(notifications).sendTradeMessageForBroker(eq(1L), any(),anyString(),contains("deadline"));
         assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_ORDER_PLACED);
     }
 
@@ -479,7 +479,7 @@ class TradeExecutionServiceIntradayExitChaseTest {
         when(broker.fetchOrderStatus(any(),any(),anyString())).thenReturn(partial);
         service.startIntradayExitChase(trade);tick.run();
         verify(broker,never()).modifyEntryOrder(any(),any(),anyString(),anyDouble());
-        verify(notifications).sendTradeMessageForUser(anyLong(),anyString(),contains("Partial inactive"));
+        verify(notifications).sendTradeMessageForBroker(anyLong(), any(),anyString(),contains("Partial inactive"));
     }
 
 }

@@ -183,7 +183,7 @@ public class OrderStatusPollingService {
             String comment=(trade.getComment()==null ? "" : trade.getComment()+"; ")+detail;
             trade.setComment(comment.substring(0,Math.min(2000,comment.length())));
             trade.setReason(reason);tradeRepo.save(trade);
-            try {telegramNotificationService.sendTradeMessageForUser(trade.getAppUserId(),broker+" order needs reconciliation",detail+"; trade="+trade.getId()+". Position remains open; no replacement order submitted.");}catch(Exception ignored){}
+            try {telegramNotificationService.sendTradeMessageForBroker(trade.getAppUserId(), trade.getBrokerCredentialsId(),broker+" order needs reconciliation",detail+"; trade="+trade.getId()+". Position remains open; no replacement order submitted.");}catch(Exception ignored){}
         }
     }
 
@@ -581,11 +581,10 @@ public class OrderStatusPollingService {
                         if (profitableStockBazaariExit) {
                             title = "StockBazaari Profit Hit ✅";
                             body.append("\n\nDisable this source for the user before the next signal if you want to stop further StockBazaari trades.");
-                            telegramNotificationService.sendTradeMessageForUser(
-                                    completedTrade.getAppUserId(), title, body.toString(),
+                            telegramNotificationService.sendTradeMessageForBroker(completedTrade.getAppUserId(), completedTrade.getBrokerCredentialsId(), title, body.toString(),
                                     "disable-stockbazaari:" + completedTrade.getAppUserId());
                         } else {
-                            telegramNotificationService.sendTradeMessageForUser(currentTrade.getAppUserId(), title, body.toString());
+                            telegramNotificationService.sendTradeMessageForBroker(currentTrade.getAppUserId(), currentTrade.getBrokerCredentialsId(), title, body.toString());
                         }
                     } catch (Exception e) {
                         log.warn("Failed sending telegram notification for execution: {}", e.getMessage());
@@ -643,7 +642,7 @@ public class OrderStatusPollingService {
                             body.append("\nThe broker-triggered entry did not fill within the configured safe slippage limit and was cancelled.");
                             body.append("\nPlease place it manually only if the current price is still acceptable.");
                         }
-                        telegramNotificationService.sendTradeMessageForUser(currentTrade.getAppUserId(), title, body.toString());
+                        telegramNotificationService.sendTradeMessageForBroker(currentTrade.getAppUserId(), currentTrade.getBrokerCredentialsId(), title, body.toString());
                     } catch (Exception e) {
                         log.warn("Failed sending telegram notification for rejection: {}", e.getMessage());
                     }

@@ -1170,8 +1170,8 @@ class TradeExecutionServiceBrokerSideEntryTest {
 
         assertThat(executed).isNotNull();
         assertThat(executed.getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
-        verify(ctx.telegramNotificationService).sendTradeMessageForUser(
-                eq(9L), eq("Order Executed ✅"), anyString());
+        verify(ctx.telegramNotificationService).sendTradeMessageForBroker(
+                eq(9L), any(), eq("Order Executed ✅"), anyString());
         verify(ctx.eventPublisher, never()).publishEvent(any(OrderPlacedEvent.class));
     }
 
@@ -1285,7 +1285,7 @@ class TradeExecutionServiceBrokerSideEntryTest {
         verify(ctx.broker, times(4)).modifyEntryOrder(any(), any(BrokerContext.class), eq("ENTRY-5"), prices.capture());
         assertThat(prices.getAllValues()).containsExactly(10.60, 10.60, 10.60, 10.65);
         verify(ctx.broker, never()).cancelEntryOrder(any(), any(BrokerContext.class), eq("ENTRY-5"));
-        verify(ctx.telegramNotificationService).sendEntryActionMessage(eq(9L), anyString(), anyString());
+        verify(ctx.telegramNotificationService).sendEntryActionMessageForBroker(eq(9L), any(), anyString(), anyString());
     }
 
     @Test
@@ -1352,8 +1352,8 @@ class TradeExecutionServiceBrokerSideEntryTest {
         assertThat(result.getQuantity()).isEqualTo(50L);
         assertThat(ctx.controls.get(88L).getState()).isEqualTo(EntryChaseControl.State.PAUSED);
         verify(ctx.broker, never()).cancelEntryOrder(any(), any(BrokerContext.class), eq("ENTRY-PARTIAL"));
-        verify(ctx.telegramNotificationService, never()).sendTradeMessageForUser(
-                eq(9L), eq("Order Executed ✅"), anyString());
+        verify(ctx.telegramNotificationService, never()).sendTradeMessageForBroker(
+                eq(9L), any(), eq("Order Executed ✅"), anyString());
     }
 
     @Test
@@ -1375,8 +1375,8 @@ class TradeExecutionServiceBrokerSideEntryTest {
         assertThat(result.getQuantity()).isEqualTo(50L);
         verify(ctx.broker, never()).cancelEntryOrder(any(), any(BrokerContext.class), eq("ENTRY-PARTIAL-PENDING"));
         verify(ctx.eventPublisher).publishEvent(any(OrderPlacedEvent.class));
-        verify(ctx.telegramNotificationService, never()).sendTradeMessageForUser(
-                eq(9L), eq("Order Executed ✅"), anyString());
+        verify(ctx.telegramNotificationService, never()).sendTradeMessageForBroker(
+                eq(9L), any(), eq("Order Executed ✅"), anyString());
     }
 
     @Test
@@ -1603,7 +1603,7 @@ class TradeExecutionServiceBrokerSideEntryTest {
     void recoveryKeepsPausedStateAndRetriesFailedNotificationWithoutModifyingOrder() {
         TestContext ctx = pausedEntry();
         ctx.controls.get(88L).setTelegramMessageId(null);
-        when(ctx.telegramNotificationService.sendEntryActionMessage(any(), anyString(), anyString()))
+        when(ctx.telegramNotificationService.sendEntryActionMessageForBroker(any(), any(), anyString(), anyString()))
                 .thenReturn(null, 101L);
         ctx.service.recoverEntryDecisions();
         assertThat(ctx.controls.get(88L).getTelegramMessageId()).isNull();
@@ -2223,7 +2223,7 @@ class TradeExecutionServiceBrokerSideEntryTest {
             });
             when(controlRepo.findByStateNot(any())).thenAnswer(i -> controls.values().stream()
                     .filter(c -> c.getState() != i.getArgument(0)).toList());
-            when(telegramNotificationService.sendEntryActionMessage(any(), anyString(), anyString())).thenReturn(100L);
+            when(telegramNotificationService.sendEntryActionMessageForBroker(any(), any(), anyString(), anyString())).thenReturn(100L);
         }
 
         private void useSimulatorBroker() {

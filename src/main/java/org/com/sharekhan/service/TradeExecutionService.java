@@ -799,7 +799,7 @@ public class TradeExecutionService {
                 body.append("StopLoss: ").append(request.getStopLoss()).append("\n");
                 body.append("Targets: ").append(request.getTarget1()).append(",").append(request.getTarget2()).append(",").append(request.getTarget3()).append("\n");
                 body.append("Note: quantity was null and request rejected by server (requireQuantity=true)");
-                telegramNotificationService.sendTradeMessageForUser(request.getUserId(), title, body.toString());
+                telegramNotificationService.sendTradeMessageForBroker(request.getUserId(), request.getBrokerCredentialsId(), title, body.toString());
             } catch (Exception e) {
                 log.warn("Failed to send telegram alert for missing quantity: {}", e.getMessage());
             }
@@ -825,7 +825,7 @@ public class TradeExecutionService {
                 body.append("StopLoss: ").append(request.getStopLoss()).append("\n");
                 body.append("Computed Qty (lots->shares): ").append(finalQuantity).append("\n");
                 body.append("Reason: Quantity must be greater than zero. Request rejected and not persisted.");
-                telegramNotificationService.sendTradeMessageForUser(request.getUserId(), title, body.toString());
+                telegramNotificationService.sendTradeMessageForBroker(request.getUserId(), request.getBrokerCredentialsId(), title, body.toString());
             } catch (Exception e) {
                 log.warn("Failed to send telegram alert for zero quantity block: {}", e.getMessage());
             }
@@ -2565,7 +2565,7 @@ public class TradeExecutionService {
                     if (trigger.getStrikePrice() != null) body.append(" ").append(trigger.getStrikePrice());
                     if (trigger.getOptionType() != null) body.append(" ").append(trigger.getOptionType());
                     body.append("\nReason: Quantity must be greater than zero");
-                    telegramNotificationService.sendTradeMessageForUser(trigger.getAppUserId(), title, body.toString());
+                    telegramNotificationService.sendTradeMessageForBroker(trigger.getAppUserId(), trigger.getBrokerCredentialsId(), title, body.toString());
                 } catch (Exception e) { log.warn("Failed to send telegram for zero-qty rejection: {}", e.getMessage()); }
                 TradeEventLogger.logOrderRejected("ENTRY", trigger, "Quantity must be greater than zero", ltp);
                 return rejected;
@@ -2686,7 +2686,7 @@ public class TradeExecutionService {
                     body.append("Attempted Price(LTP): ").append(ltp).append("\n");
                     body.append("Trigger Entity Id: ").append(triggerLogId(trigger)).append("\n");
                     body.append("Reason: ").append(result.getRejectionReason());
-                    telegramNotificationService.sendTradeMessageForUser(trigger.getAppUserId(), title, body.toString());
+                    telegramNotificationService.sendTradeMessageForBroker(trigger.getAppUserId(), trigger.getBrokerCredentialsId(), title, body.toString());
                 } catch (Exception e) {
                     log.warn("Failed sending telegram notification for placeOrder failure: {}", e.getMessage());
                 }
@@ -2863,7 +2863,7 @@ public class TradeExecutionService {
             body.append("\nOrderId: ").append(orderId);
             body.append("\nStatus: ").append(trade.getStatus());
             if (trade.getExitReason() != null) body.append("\nReason: ").append(trade.getExitReason());
-            telegramNotificationService.sendTradeMessageForUser(trade.getAppUserId(), title, body.toString());
+            telegramNotificationService.sendTradeMessageForBroker(trade.getAppUserId(), trade.getBrokerCredentialsId(), title, body.toString());
         } catch (Exception e) {
             log.warn("Failed sending telegram notification for rejection in execute(): {}", e.getMessage());
         }
@@ -3048,7 +3048,7 @@ public class TradeExecutionService {
                 body.append("Attempted Price: ").append(sanitizedRequestedExitPrice).append("\n");
                 body.append("TradeId: ").append(persisted.getId()).append("\n");
                 body.append("Reason: ").append(rejectionReason);
-                telegramNotificationService.sendTradeMessageForUser(persisted.getAppUserId(), title, body.toString());
+                telegramNotificationService.sendTradeMessageForBroker(persisted.getAppUserId(), persisted.getBrokerCredentialsId(), title, body.toString());
             } catch (Exception e) {
                 log.warn("Failed sending telegram notification for exit placeOrder failure: {}", e.getMessage());
             }
@@ -4074,7 +4074,7 @@ public class TradeExecutionService {
                 + "\nRetry: up to " + configuredEntryMaxAttempts() + " more modifications."
                 + "\nMarket: reprice once to the current best ask, even beyond the automatic slippage limit. A fill is not guaranteed."
                 + "\nCancel: cancel the unfilled remainder.";
-        Long messageId = telegramNotificationService.sendEntryActionMessage(trade.getAppUserId(), body,
+        Long messageId = telegramNotificationService.sendEntryActionMessageForBroker(trade.getAppUserId(), trade.getBrokerCredentialsId(), body,
                 trade.getId() + ":" + control.getDecisionToken());
         if (messageId != null) {
             control.setTelegramMessageId(messageId);
@@ -5348,10 +5348,10 @@ public class TradeExecutionService {
         Runnable send = () -> {
             try {
                 if (profitableStockBazaariExit) {
-                    telegramNotificationService.sendTradeMessageForUser(userId, title, message,
+                    telegramNotificationService.sendTradeMessageForBroker(userId, trade.getBrokerCredentialsId(), title, message,
                             "disable-stockbazaari:" + userId);
                 } else {
-                    telegramNotificationService.sendTradeMessageForUser(userId, title, message);
+                    telegramNotificationService.sendTradeMessageForBroker(userId, trade.getBrokerCredentialsId(), title, message);
                 }
             } catch (Exception failure) {
                 log.warn("Failed sending Telegram notification for immediate exit on trade {}: {}",
@@ -5381,8 +5381,7 @@ public class TradeExecutionService {
             body.append("\nStatus: ").append(TriggeredTradeStatus.EXECUTED);
             if (trade.getEntryPrice() != null) body.append("\nEntry: ").append(trade.getEntryPrice());
             if (trade.getActualEntryPrice() != null) body.append("\nExecuted Price: ").append(trade.getActualEntryPrice());
-            telegramNotificationService.sendTradeMessageForUser(
-                    trade.getAppUserId(), "Order Executed ✅", body.toString());
+            telegramNotificationService.sendTradeMessageForBroker(trade.getAppUserId(), trade.getBrokerCredentialsId(), "Order Executed ✅", body.toString());
         } catch (Exception e) {
             log.warn("Failed sending Telegram notification for immediate entry execution on trade {}: {}",
                     trade.getId(), e.getMessage());
@@ -6130,7 +6129,7 @@ public class TradeExecutionService {
             return;
         }
         try {
-            telegramNotificationService.sendTradeMessageForUser(trade.getAppUserId(),
+            telegramNotificationService.sendTradeMessageForBroker(trade.getAppUserId(), trade.getBrokerCredentialsId(),
                     isStopExit(trade) ? "Stop-loss exit needs attention" : "Intraday exit needs attention",
                     "Trade " + trade.getId() + " " + trade.getSymbol() + " order " + trade.getExitOrderId()
                             + ": " + reason + " Check broker remaining quantity and order history.");
@@ -6160,7 +6159,7 @@ public class TradeExecutionService {
                     exitControls.complete(trade.getId(),alert.getOrderId());continue;
                 }
                 triggeredTradeRepo.markExitAttention(trade.getId(),alert.getAttention());
-                if(telegramNotificationService.sendExitAttention(trade.getAppUserId(),"Trade "+trade.getId()+" "+trade.getSymbol()+": "+alert.getAttention()))
+                if(telegramNotificationService.sendExitAttentionForBroker(trade.getAppUserId(), trade.getBrokerCredentialsId(),"Trade "+trade.getId()+" "+trade.getSymbol()+": "+alert.getAttention()))
                     exitControls.delivered(trade.getId(),alert.getAttention());
             } catch(Exception failure) { log.warn("Exit alert retry unavailable: {}",failure.getClass().getSimpleName()); }
         }

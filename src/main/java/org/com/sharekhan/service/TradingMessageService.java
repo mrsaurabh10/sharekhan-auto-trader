@@ -514,7 +514,7 @@ public class TradingMessageService {
                                     "Instrument: " + (req.getInstrument()) +
                                     (req.getStrikePrice()!=null?(" "+req.getStrikePrice()):"") +
                                     (req.getOptionType()!=null?(" "+req.getOptionType()):"");
-                            telegramNotificationService.sendTradeMessageForUser(c.getAppUserId(), title, body);
+                            telegramNotificationService.sendTradeMessageForBroker(c.getAppUserId(), c.getId(), title, body);
                         }
                     } catch (Exception ignored) {}
                     continue;
@@ -574,7 +574,7 @@ public class TradingMessageService {
                                         "Instrument: " + (req.getInstrument()) +
                                         (req.getStrikePrice()!=null?(" "+req.getStrikePrice()):"") +
                                         (req.getOptionType()!=null?(" "+req.getOptionType()):"");
-                                telegramNotificationService.sendTradeMessageForUser(c.getAppUserId(), title, body);
+                                telegramNotificationService.sendTradeMessageForBroker(c.getAppUserId(), c.getId(), title, body);
                             }
                         } catch (Exception ignored) {}
                         continue;

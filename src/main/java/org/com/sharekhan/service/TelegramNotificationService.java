@@ -37,6 +37,48 @@ public class TelegramNotificationService {
     @Autowired(required = false)
     private org.com.sharekhan.telegram.TelegramUserSettingsRepository personalSettings;
 
+    @Autowired(required = false)
+    private org.com.sharekhan.repository.BrokerCredentialsRepository brokerCredentialsRepository;
+
+    /** Simulator activity remains in the application's trade records, without Telegram delivery. */
+    private boolean isSimulator(Long brokerCredentialsId) {
+        if (brokerCredentialsId == null || brokerCredentialsRepository == null) return false;
+        return brokerCredentialsRepository.findById(brokerCredentialsId)
+                .map(broker -> "SIMULATOR".equalsIgnoreCase(broker.getBrokerName())).orElse(false);
+    }
+
+    public void sendTradeMessageForBroker(Long appUserId, Long brokerCredentialsId, String title, String body) {
+        sendTradeMessageForBroker(appUserId, brokerCredentialsId, title, body, null);
+    }
+
+    public void sendTradeMessageForBroker(Long appUserId, Long brokerCredentialsId, String title, String body,
+                                          String callbackData) {
+        try {
+            if (!isSimulator(brokerCredentialsId)) sendTradeMessageForUser(appUserId, title, body, callbackData);
+        } catch (Exception failure) {
+            log.warn("Broker Telegram routing unavailable: {}", failure.getClass().getSimpleName());
+        }
+    }
+
+    public Long sendEntryActionMessageForBroker(Long appUserId, Long brokerCredentialsId, String body, String token) {
+        try {
+            return isSimulator(brokerCredentialsId) ? null : sendEntryActionMessage(appUserId, body, token);
+        } catch (Exception failure) {
+            log.warn("Broker entry Telegram routing unavailable: {}", failure.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** Suppressed simulator alerts are handled, so recovery does not retry them indefinitely. */
+    public boolean sendExitAttentionForBroker(Long appUserId, Long brokerCredentialsId, String body) {
+        try {
+            return isSimulator(brokerCredentialsId) || sendExitAttention(appUserId, body);
+        } catch (Exception failure) {
+            log.warn("Broker exit Telegram routing unavailable: {}", failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     private volatile String cachedBotUsername;
     private volatile long botUsernameCheckedAt;
 

@@ -101,4 +101,44 @@ public class TelegramNotificationServiceTest {
         assertFalse(service.sendExitAttention(4L,"Review exit"));
         verifyNoInteractions(rest);
     }
+    @Test
+    void simulatorMessagesAndActionsNeverReachTelegramButLiveAccountForSameUserDoes() {
+        var rest = mock(RestTemplate.class);
+        when(rest.postForEntity(anyString(), any(), eq(String.class)))
+                .thenReturn(ResponseEntity.ok("{\"ok\":true,\"result\":{\"message_id\":123}}"));
+        var service = new TelegramNotificationService("fake", "shared", rest);
+        var brokers = mock(org.com.sharekhan.repository.BrokerCredentialsRepository.class);
+        var simulator = new org.com.sharekhan.entity.BrokerCredentialsEntity();
+        simulator.setBrokerName("Simulator");
+        var live = new org.com.sharekhan.entity.BrokerCredentialsEntity();
+        live.setBrokerName("MSTOCK");
+        when(brokers.findById(10L)).thenReturn(java.util.Optional.of(simulator));
+        when(brokers.findById(20L)).thenReturn(java.util.Optional.of(live));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "brokerCredentialsRepository", brokers);
+
+        service.sendTradeMessageForBroker(4L, 10L, "Executed", "Paper entry");
+        service.sendTradeMessageForBroker(4L, 10L, "Profit", "Paper exit", "disable-stockbazaari:4");
+        assertNull(service.sendEntryActionMessageForBroker(4L, 10L, "Paper order", "token"));
+        assertTrue(service.sendExitAttentionForBroker(4L, 10L, "Paper exit"));
+        verifyNoInteractions(rest);
+
+        service.sendTradeMessageForBroker(4L, 20L, "Executed", "Live entry");
+        service.sendTradeMessageForBroker(4L, 20L, "Profit", "Live exit", "disable-stockbazaari:4");
+        assertEquals(123L, service.sendEntryActionMessageForBroker(4L, 20L, "Live order", "token"));
+        assertTrue(service.sendExitAttentionForBroker(4L, 20L, "Live exit"));
+        verify(rest, times(4)).postForEntity(endsWith("/sendMessage"), any(), eq(String.class));
+    }
+
+    @Test
+    void brokerLookupFailureDoesNotSendOrBreakTradingAndKeepsExitRetryable() {
+        var rest = mock(RestTemplate.class);
+        var service = new TelegramNotificationService("fake", "shared", rest);
+        var brokers = mock(org.com.sharekhan.repository.BrokerCredentialsRepository.class);
+        when(brokers.findById(10L)).thenThrow(new RuntimeException("unavailable"));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "brokerCredentialsRepository", brokers);
+        assertDoesNotThrow(() -> service.sendTradeMessageForBroker(4L, 10L, "Entry", "Body"));
+        assertNull(service.sendEntryActionMessageForBroker(4L, 10L, "Order", "token"));
+        assertFalse(service.sendExitAttentionForBroker(4L, 10L, "Exit"));
+        verifyNoInteractions(rest);
+    }
 }
