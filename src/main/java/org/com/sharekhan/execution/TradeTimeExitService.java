@@ -84,12 +84,32 @@ public class TradeTimeExitService {
                 && (c.getTimeExitProgressDirection()==TradeExecutionSettings.Direction.ABOVE
                     ? price+1e-8>=c.getTimeExitProgressPrice() : price-1e-8<=c.getTimeExitProgressPrice()))
             state.setProgressReachedAt(observedAt);
+        boolean entryStop=org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.entryStopEnabled(trade);
+        if(entryStop && threeCandlePolicy==null)return false;
+        if(entryStop && state.getProgressReachedAt()==null) {
+            var historyEnd=org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.historyEnd(trade,state.getStartedAt(),now);
+            if(historyEnd.isAfter(state.getStartedAt())) {
+                var evidence=threeCandlePolicy.history(trade,state.getStartedAt(),historyEnd);
+                if(evidence.progressAt()!=null)state.setProgressReachedAt(evidence.progressAt());
+            }
+        }
         if(threeCandle && state.getProgressReachedAt()==null && !now.isBefore(deadline)) {
             if(threeCandlePolicy==null)return false;
             var evidence=threeCandlePolicy.history(trade,state.getStartedAt(),deadline);
             if(evidence.progressAt()!=null)state.setProgressReachedAt(evidence.progressAt());
-            else if(!evidence.ready())return false; // Missing/ambiguous bars must not manufacture a timeout.
+            else if(!evidence.ready()) {
+                // A missed deadline with incomplete history must not erase new, verified protection.
+                if(entryStop && price!=null && Double.isFinite(price) && price>0 && observedAt!=null
+                        && !observedAt.isBefore(state.getStartedAt()) && !observedAt.isAfter(now)
+                        && !observedAt.isBefore(now.minusSeconds(5))
+                        && (c.getTimeExitProgressDirection()==TradeExecutionSettings.Direction.ABOVE
+                            ?price+1e-8>=c.getTimeExitProgressPrice():price-1e-8<=c.getTimeExitProgressPrice()))
+                    state.setProgressReachedAt(observedAt);
+                else return false;
+            }
         }
+        if(entryStop && state.getProgressReachedAt()!=null && state.getTimedOutAt()==null)
+            armEntryStop(trade,state.getProgressReachedAt(),now);
         if(state.getProgressReachedAt()==null && !now.isBefore(deadline))state.setTimedOutAt(deadline);
         if(state.getTimedOutAt()==null)return false;
         // Claim every remaining leg atomically. Preserve SL/manual exits and any already placed sell.
@@ -101,6 +121,25 @@ public class TradeTimeExitService {
             }
         });
         em.flush();return REASON.equals(trade.getExitReason());
+    }
+    private void armEntryStop(TriggeredTradeSetupEntity trade,LocalDateTime progressAt,LocalDateTime now) {
+        if((trade.getStatus()!=TriggeredTradeStatus.EXECUTED && trade.getStatus()!=TriggeredTradeStatus.TARGET_ORDER_PLACED)
+                ||(trade.getExitReason()!=null&&!trade.getExitReason().isBlank()))return;
+        Double entry=trade.getEntryPrice();
+        Double old=org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.effectiveSpotStop(trade);
+        if(!org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.positive(entry)
+                ||!org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.positive(old))return;
+        boolean pe="PE".equals(trade.getOptionType());
+        if(pe?old<=entry:old>=entry)return; // Never loosen a stop that is already tighter.
+        trade.setTrailingSl(entry);
+        em.persist(TradeAuditEventEntity.builder().occurredAt(now).appUserId(trade.getAppUserId())
+                .tradeId(trade.getId()).triggerRequestId(trade.getTriggerRequestId())
+                .strategyId("NIFTY_THREE_CANDLE_ATM").source(trade.getSource()).symbol(trade.getSymbol())
+                .optionType(trade.getOptionType()).eventType("SPOT_SL_UPDATE").outcome("SUCCESS")
+                .reason("THREE_CANDLE_HALF_R_BREAKEVEN")
+                .details("progressAt="+progressAt+", originalStop="+trade.getStopLoss()+", oldActiveStop="+old
+                        +", newActiveStop="+entry+", originalTarget="+trade.getTarget1()+"; applied now, no backdated fill")
+                .build());
     }
     public static boolean configured(TriggeredTradeSetupEntity t) {
         return t!=null && t.getExecutionSettings()!=null && t.getExecutionSettings().getTimeExitMinutes()!=null;

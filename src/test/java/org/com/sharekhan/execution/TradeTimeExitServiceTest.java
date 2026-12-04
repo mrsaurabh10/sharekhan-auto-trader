@@ -143,4 +143,40 @@ class TradeTimeExitServiceTest {
         assertFalse(observe(0,null,START.plusMinutes(20)));
         assertEquals(TriggeredTradeStatus.EXECUTED,trades.findById(group.getFirst().getId()).orElseThrow().getStatus());
     }
+
+    void entryStopGroup(boolean pe) {
+        threeCandleGroup();
+        for(var t:group){t.setUseSpotForSl(true);t.setEntryPrice(100d);t.setStopLoss(pe?110d:90d);t.setTarget1(pe?90d:110d);t.setOptionType(pe?"PE":"CE");
+            var c=t.getExecutionSettings();c.setTimeExitGroupId("THREE_CANDLE_BE15:test");c.setTimeExitProgressPrice(pe?95d:105d);
+            c.setTimeExitProgressDirection(pe?TradeExecutionSettings.Direction.BELOW:TradeExecutionSettings.Direction.ABOVE);trades.saveAndFlush(t);}
+        org.mockito.Mockito.when(threeCandlePolicy.history(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.Evidence(false,null));
+    }
+    @Test void halfRArmsEntryStopOnceAndPreservesOriginalProtectionAcrossRestart() {
+        entryStopGroup(false);assertFalse(observe(0,105d,START.plusMinutes(2)));
+        var t=trades.findById(group.getFirst().getId()).orElseThrow();assertEquals(100d,t.getTrailingSl());assertEquals(90d,t.getStopLoss());assertEquals(110d,t.getTarget1());
+        assertFalse(observe(0,101d,START.plusMinutes(25)));assertEquals(100d,trades.findById(t.getId()).orElseThrow().getTrailingSl());
+        var count=new org.springframework.transaction.support.TransactionTemplate(transactions).execute(tx->em.createQuery("select count(a) from TradeAuditEventEntity a where a.tradeId=:id and a.reason='THREE_CANDLE_HALF_R_BREAKEVEN'",Long.class).setParameter("id",t.getId()).getSingleResult());assertEquals(1L,count);
+    }
+    @Test void putHalfRArmsAtEntryAndNeverLoosensTighterStop() {
+        entryStopGroup(true);assertFalse(observe(0,95d,START.plusMinutes(2)));assertEquals(100d,trades.findById(group.getFirst().getId()).orElseThrow().getTrailingSl());
+        var t=trades.findById(group.getFirst().getId()).orElseThrow();t.setTrailingSl(98d);trades.saveAndFlush(t);
+        assertFalse(observe(0,99d,START.plusMinutes(3)));assertEquals(98d,trades.findById(t.getId()).orElseThrow().getTrailingSl());
+    }
+    @Test void staleCrossingCannotArmEntryStopButConfirmedHistoryCanRestoreIt() {
+        entryStopGroup(false);assertFalse(timer.observe(group.getFirst().getId(),106d,START.plusSeconds(18),START.plusMinutes(2)));
+        assertNull(trades.findById(group.getFirst().getId()).orElseThrow().getTrailingSl());
+        org.mockito.Mockito.when(threeCandlePolicy.history(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.Evidence(true,START.plusMinutes(5)));
+        assertFalse(observe(0,101d,START.plusMinutes(7)));assertEquals(100d,trades.findById(group.getFirst().getId()).orElseThrow().getTrailingSl());
+    }
+    @Test void absentProgressStillTimesOutAndDoesNotArmEntryStop() {
+        entryStopGroup(false);org.mockito.Mockito.when(threeCandlePolicy.history(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.Evidence(true,null));
+        assertTrue(observe(0,100d,START.plusMinutes(20)));assertNull(trades.findById(group.getFirst().getId()).orElseThrow().getTrailingSl());
+    }
+    @Test void priorProtectiveClaimCannotBeOverwrittenByNewProgress() {
+        entryStopGroup(false);var t=group.getFirst();t.setStatus(TriggeredTradeStatus.EXIT_TRIGGERED);t.setExitReason("STOP_LOSS_HIT");trades.saveAndFlush(t);
+        assertFalse(observe(0,105d,START.plusMinutes(2)));assertNull(trades.findById(t.getId()).orElseThrow().getTrailingSl());
+    }
 }

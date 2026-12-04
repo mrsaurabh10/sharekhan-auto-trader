@@ -30,4 +30,20 @@ class ThreeCandleTimeExitPolicyTest {
  @Test void postEntryProgressSurvivesRetracement(){var bs=series();bs.get(1).setHighPrice(105);bars(bs);assertEquals(start.withMinute(45).withSecond(0),policy.history(trade,start,start.withMinute(55).withSecond(0)).progressAt());}
  @Test void futureBarCannotCancelTimeout(){var bs=series();bs.add(StrategyCandleHistoryEntity.builder().candleTime(start.withMinute(55).withSecond(0)).openPrice(100).closePrice(106).lowPrice(99).highPrice(110).build());bars(bs);assertNull(policy.history(trade,start,start.withMinute(55).withSecond(0)).progressAt());assertTrue(policy.history(trade,start,start.withMinute(55).withSecond(0)).ready());}
  @Test void untrustedCacheCannotGrantProgress(){when(quotes.cached(20000,"NC")).thenReturn(null);assertNull(policy.observation(trade,start).price());}
+
+ @Test void entryStopIsSeparatelyOptedInAndRetainsOriginalSLAndTarget(){
+  ReflectionTestUtils.setField(policy,"entryStopSubscriptionIds","194");
+  trade.setExecutionSettings(settings(194L,"NC","NIFTY","CE"));trade.setUseSpotForSl(true);trade.setEntryPrice(100d);trade.setStopLoss(90d);trade.setTarget1(110d);
+  assertTrue(ThreeCandleTimeExitPolicy.entryStopEnabled(trade));assertEquals(90d,ThreeCandleTimeExitPolicy.effectiveSpotStop(trade));
+  trade.setTrailingSl(100d);assertEquals(100d,ThreeCandleTimeExitPolicy.effectiveSpotStop(trade));assertEquals(90d,trade.getStopLoss());assertEquals(110d,trade.getTarget1());
+  trade.setStopLoss(103d);assertEquals(103d,ThreeCandleTimeExitPolicy.effectiveSpotStop(trade));
+  trade.setTrailingSl(Double.NaN);assertEquals(103d,ThreeCandleTimeExitPolicy.effectiveSpotStop(trade));
+  trade.setExecutionSettings(settings(195L,"BC","SENSEX","PE"));assertFalse(ThreeCandleTimeExitPolicy.entryStopEnabled(trade));
+ }
+ @Test void putEntryStopNeverLoosensAndOtherPoliciesIgnoreItsField(){
+  ReflectionTestUtils.setField(policy,"entryStopSubscriptionIds","194");trade.setExecutionSettings(settings(194L,"NC","NIFTY","PE"));
+  trade.setOptionType("PE");trade.setUseSpotForSl(true);trade.setEntryPrice(100d);trade.setStopLoss(110d);trade.setTrailingSl(100d);
+  assertEquals(100d,ThreeCandleTimeExitPolicy.effectiveSpotStop(trade));trade.setTrailingSl(98d);assertEquals(98d,ThreeCandleTimeExitPolicy.effectiveSpotStop(trade));
+  trade.setExecutionSettings(settings(195L,"BC","SENSEX","PE"));assertEquals(110d,ThreeCandleTimeExitPolicy.effectiveSpotStop(trade));
+ }
 }

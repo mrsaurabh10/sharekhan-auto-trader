@@ -76,6 +76,21 @@ class PriceTriggerServiceTest {
         verify(triggeredRepo).claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","STOP_LOSS_HIT");
         verify(tradeExecutionService).squareOff(t,190d,"STOP_LOSS_HIT");
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"CE","PE"})
+    void halfRActiveSpotStopUsesNormalExitAndPreservesOriginalBracket(String optionType) {
+        var t=normalSpotRequest();boolean pe="PE".equals(optionType);
+        t.setSource(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.GENERIC_SOURCE);
+        t.setSymbol("NIFTY");t.setOptionType(optionType);t.setEntryPrice(23000d);
+        t.setStopLoss(pe?23020d:22980d);t.setTarget1(pe?22980d:23020d);t.setTrailingSl(23000d);
+        var settings=t.getExecutionSettings();settings.setTimeExitGroupId("THREE_CANDLE_BE15:test");
+        settings.setTimeExitMinutes(15);settings.setTimeExitUseSpot(true);settings.setTimeExitProgressPrice(pe?22990d:23010d);
+        when(triggeredRepo.claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","STOP_LOSS_HIT")).thenAnswer(inv->{t.setStatus(TriggeredTradeStatus.EXIT_TRIGGERED);t.setExitReason("STOP_LOSS_HIT");return 1;});
+        service.handleTradeWithLock(603L,190d,23000d);
+        verify(tradeExecutionService).squareOff(t,190d,"STOP_LOSS_HIT");
+        org.junit.jupiter.api.Assertions.assertEquals(pe?23020d:22980d,t.getStopLoss());
+        org.junit.jupiter.api.Assertions.assertEquals(pe?22980d:23020d,t.getTarget1());
+    }
     @Test void normalRequestSpotTargetCanExitBelowPremiumCostWhenExplicitlyConfigured() {
         var t=normalSpotRequest();
         when(triggeredRepo.claimIfStatusEquals(603L,"EXECUTED","EXIT_TRIGGERED","TARGET_HIT")).thenAnswer(inv->{t.setStatus(TriggeredTradeStatus.EXIT_TRIGGERED);t.setExitReason("TARGET_HIT");return 1;});

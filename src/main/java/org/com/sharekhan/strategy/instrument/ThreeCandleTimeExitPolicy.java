@@ -15,6 +15,7 @@ import java.util.*;
 @Service @RequiredArgsConstructor @lombok.extern.slf4j.Slf4j
 public class ThreeCandleTimeExitPolicy {
     private static final String PREFIX="THREE_CANDLE_15M:";
+    private static final String ENTRY_STOP_PREFIX="THREE_CANDLE_BE15:";
     private final StrategyCandleHistoryRepository candles;
     private final ThreeCandleQuotes quotes;
     private final org.com.sharekhan.repository.TriggeredTradeSetupRepository trades;
@@ -30,10 +31,12 @@ public class ThreeCandleTimeExitPolicy {
         for(var trade:trades.findByExecutionSettings_TimeExitMinutesIsNotNullAndStatusIn(List.of(
                 org.com.sharekhan.enums.TriggeredTradeStatus.EXECUTED,
                 org.com.sharekhan.enums.TriggeredTradeStatus.TARGET_ORDER_PLACED))) {
-            if(!owns(trade)||trade.getEntryAt()==null||now.isBefore(deadline(trade.getEntryAt(),15))
-                    ||!refreshed.add(trade.getSpotScripCode()))continue;
+            if(!owns(trade)||trade.getEntryAt()==null)continue;
+            var end=historyEnd(trade,trade.getEntryAt(),now);
+            boolean historyDue=entryStopEnabled(trade)?end.isAfter(trade.getEntryAt()):!now.isBefore(end);
+            if(!historyDue||!refreshed.add(trade.getSpotScripCode()))continue;
             try {
-                var evidence=history(trade,trade.getEntryAt(),deadline(trade.getEntryAt(),15));
+                var evidence=history(trade,trade.getEntryAt(),end);
                 if(evidence.ready()||evidence.progressAt()!=null)continue;
                 var script=scripts.findByScripCode(trade.getSpotScripCode());
                 if(script!=null&&exchange(trade).equals(script.getExchange()))marketData.candles(script,now);
@@ -42,6 +45,8 @@ public class ThreeCandleTimeExitPolicy {
     }
     @Value("${THREE_CANDLE_NO_PROGRESS_SUBSCRIPTION_IDS:}")
     private String subscriptionIds="";
+    @Value("${THREE_CANDLE_ENTRY_STOP_SUBSCRIPTION_IDS:}")
+    private String entryStopSubscriptionIds="";
 
     public void configure(StrategyApplyRequest request,TriggerRequest trigger) {
         boolean enabled=request.getSubscriptionId()!=null && Arrays.stream(subscriptionIds.split(","))
@@ -55,17 +60,37 @@ public class ThreeCandleTimeExitPolicy {
         settings.setTimeExitMinutes(15);settings.setTimeExitUseSpot(true);
         settings.setTimeExitProgressPrice(trigger.getEntryPrice()+(pe?-0.5:0.5)*risk);
         settings.setTimeExitProgressDirection(pe?TradeExecutionSettings.Direction.BELOW:TradeExecutionSettings.Direction.ABOVE);
-        settings.setTimeExitGroupId(PREFIX+UUID.randomUUID());trigger.setExecutionSettings(settings);
+        settings.setTimeExitGroupId((selected(request,entryStopSubscriptionIds)?ENTRY_STOP_PREFIX:PREFIX)+UUID.randomUUID());trigger.setExecutionSettings(settings);
     }
     public static boolean owns(TriggeredTradeSetupEntity trade) {
         var c=trade==null?null:trade.getExecutionSettings();
-        return c!=null && c.getTimeExitGroupId()!=null && c.getTimeExitGroupId().startsWith(PREFIX)
+        return c!=null && c.getTimeExitGroupId()!=null && (c.getTimeExitGroupId().startsWith(PREFIX)||c.getTimeExitGroupId().startsWith(ENTRY_STOP_PREFIX))
                 && NiftyThreeCandleRules.genericSource(trade.getSource())
                 && Integer.valueOf(15).equals(c.getTimeExitMinutes()) && Boolean.TRUE.equals(c.getTimeExitUseSpot())
                 && c.getTimeExitProgressPrice()!=null
                 && ("NIFTY".equals(trade.getSymbol()) && Integer.valueOf(20000).equals(trade.getSpotScripCode())
                     || "SENSEX".equals(trade.getSymbol()) && Integer.valueOf(999901).equals(trade.getSpotScripCode()));
     }
+    private static boolean selected(StrategyApplyRequest request,String ids) {
+        return request.getSubscriptionId()!=null && Arrays.stream(ids.split(",")).map(String::trim)
+                .anyMatch(request.getSubscriptionId().toString()::equals);
+    }
+    public static boolean entryStopEnabled(TriggeredTradeSetupEntity trade) {
+        return owns(trade) && trade.getExecutionSettings().getTimeExitGroupId().startsWith(ENTRY_STOP_PREFIX)
+                && Boolean.TRUE.equals(trade.getUseSpotForSl());
+    }
+    /** Initial C3 SL remains immutable; only this opted-in spot policy consumes trailingSl as active protection. */
+    public static Double effectiveSpotStop(TriggeredTradeSetupEntity trade) {
+        Double initial=trade.getStopLoss(),active=trade.getTrailingSl();
+        if(!entryStopEnabled(trade)||!positive(initial)||!positive(active))return initial;
+        return "PE".equals(trade.getOptionType())?Math.min(initial,active):Math.max(initial,active);
+    }
+    public static LocalDateTime historyEnd(TriggeredTradeSetupEntity trade,LocalDateTime start,LocalDateTime now) {
+        var due=deadline(start,15);
+        var closed=now.withMinute(now.getMinute()/5*5).withSecond(0).withNano(0);
+        return entryStopEnabled(trade)&&closed.isBefore(due)?closed:due;
+    }
+    public static boolean positive(Double value){return value!=null&&Double.isFinite(value)&&value>0;}
     public static LocalDateTime deadline(LocalDateTime start,int minutes) {
         var due=start.plusMinutes(minutes);var bucket=due.withMinute(due.getMinute()/5*5).withSecond(0).withNano(0);
         return bucket.isBefore(due)?bucket.plusMinutes(5):bucket;

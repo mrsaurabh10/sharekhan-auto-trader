@@ -1005,7 +1005,9 @@ public class PriceTriggerService {
                     log.debug("Spot target requested for trade {} but spot LTP unavailable; skipping target evaluation", tradeId);
                 }
 
-                Double slVal = persisted.getStopLoss();
+                Double slVal = usesSpotSl
+                        ? org.com.sharekhan.strategy.instrument.ThreeCandleTimeExitPolicy.effectiveSpotStop(persisted)
+                        : persisted.getStopLoss();
                 boolean hasValidSl = (slVal != null && slVal > 0d);
 
                 if (isAtrPreviousDayMaxLossHit(persisted, confirmedTradedLtp)) {
