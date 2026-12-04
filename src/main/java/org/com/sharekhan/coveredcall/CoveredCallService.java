@@ -133,6 +133,55 @@ public class CoveredCallService {
     }
   }
 
+  /** Read broker executions independently of the settlement/holdings report. Never submits orders. */
+  public Map<String, Object> brokerReport(Long id, Integer stockCode) {
+    var b = account(id);
+    if (!"SHAREKHAN".equalsIgnoreCase(b.getBrokerName()))
+      throw bad("Broker reports are currently available for Sharekhan only");
+    var s = stock(stockCode);
+    var snapshot = holdings.exposure(b);
+    return Map.of(
+        "brokerId", id,
+        "symbol", s.getTradingSymbol(),
+        "checkedAt", Instant.now(),
+        "positions", reportRows(snapshot.positions(), b, s),
+        "orders", reportRows(snapshot.orders(), b, s));
+  }
+
+  private List<Map<String, Object>> reportRows(
+      org.json.JSONObject response, BrokerCredentialsEntity b, ScriptMasterEntity stock) {
+    var rows = CoveredCallHoldings.rows(response);
+    var result = new ArrayList<Map<String, Object>>();
+    var allowed = Set.of(
+        "exchange", "scripCode", "tradingSymbol", "productType", "netQty", "openQty",
+        "buyQty", "sellQty", "buyAvgPrice", "sellAvgPrice", "buyValue", "sellValue",
+        "buyPrice", "sellPrice", "averagePrice", "ltp", "lastTradedPrice", "mtm",
+        "orderId", "exchangeOrderId", "buySell", "execQty", "orderQty", "execPrice",
+        "orderPrice", "orderStatus", "orderDateTime", "expiry", "strikePrice", "optionType");
+    for (int i = 0; i < rows.length(); i++) {
+      var row = rows.getJSONObject(i);
+      if (!Objects.equals(row.getLong("customerId"), b.getCustomerId()))
+        throw new ResponseStatusException(BAD_GATEWAY, "Broker report account identity mismatch");
+      String display = row.getString("tradingSymbol").trim();
+      String symbol = stock.getTradingSymbol();
+      if (!display.equalsIgnoreCase(symbol)
+          && !display.toUpperCase(Locale.ROOT).startsWith(symbol.toUpperCase(Locale.ROOT) + " "))
+        continue;
+      var instrument = scripts.findById(row.getInt("scripCode")).orElseThrow(
+          () -> new ResponseStatusException(BAD_GATEWAY, "Broker report instrument unavailable"));
+      String exchange = row.getString("exchange").toUpperCase(Locale.ROOT);
+      if (exchange.equals("NSE")) exchange = "NC";
+      if (exchange.equals("NFO")) exchange = "NF";
+      if (!symbol.equalsIgnoreCase(instrument.getTradingSymbol())
+          || !exchange.equals(instrument.getExchange()))
+        throw new ResponseStatusException(BAD_GATEWAY, "Broker report instrument identity mismatch");
+      var out = new LinkedHashMap<String, Object>();
+      for (String field : allowed) if (row.has(field) && !row.isNull(field)) out.put(field, row.get(field));
+      result.add(out);
+    }
+    return result;
+  }
+
   public List<Map<String, Object>> inventory(Long id) {
     var b = account(id);
     reconcile(b);

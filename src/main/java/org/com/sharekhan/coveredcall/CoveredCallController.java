@@ -57,6 +57,14 @@ public class CoveredCallController {
     return service.positionViews(brokerId);
   }
 
+  @GetMapping("/api/covered-calls/broker-report")
+  @ResponseBody
+  public Object brokerReport(@RequestParam Long brokerId, @RequestParam Integer stockCode) {
+    return org.springframework.http.ResponseEntity.ok()
+        .cacheControl(org.springframework.http.CacheControl.noStore())
+        .body(service.brokerReport(brokerId, stockCode));
+  }
+
   @PostMapping("/api/covered-calls/preview")
   @ResponseBody
   public Object preview(@RequestBody CoveredCallService.Order order) {

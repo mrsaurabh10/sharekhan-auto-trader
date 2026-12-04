@@ -59,6 +59,16 @@ class CoveredCallSecurityTest {
   }
 
   @Test
+  void brokerReportRequiresAuthenticationAndIsNotCached() throws Exception {
+    mvc.perform(get("/api/covered-calls/broker-report").param("brokerId", "2").param("stockCode", "11"))
+        .andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/covered-calls/broker-report").param("brokerId", "2").param("stockCode", "11")
+            .with(user("viewer").roles("USER")))
+        .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+    verify(service).brokerReport(2L, 11);
+  }
+
+  @Test
   void authenticatedQuotesAreReadOnlyAndNotCached() throws Exception {
     when(quotes.read(11, null, 1))
         .thenReturn(

@@ -104,6 +104,38 @@ class CoveredCallServiceTest {
   }
 
   @Test
+  void brokerReportReadsExecutionsWithoutRequiringHoldingsOrPlacingOrders() {
+    broker.setCustomerId(123L);
+    var row = new org.json.JSONObject("{\"customerId\":123,\"exchange\":\"NC\",\"scripCode\":11,\"tradingSymbol\":\"POLICYBZR\",\"buyQty\":350,\"buyPrice\":1180,\"accessToken\":\"must-not-return\"}");
+    var response = new org.json.JSONObject().put("status", 200).put("data", new org.json.JSONArray().put(row));
+    when(holdings.exposure(broker)).thenReturn(new CoveredCallHoldings.Exposure(response, response));
+    var report = service.brokerReport(2L, 11);
+    assertThat(report.get("positions").toString()).contains("1180").doesNotContain("accessToken", "must-not-return", "customerId");
+    verify(holdings, never()).load(any());
+    verifyNoInteractions(execution, positions, requests, trades);
+  }
+
+  @Test
+  void brokerReportRejectsOtherAccountsBeforeReadingBrokerData() {
+    when(current.requireAppUserId()).thenReturn(99L);
+    assertThatThrownBy(() -> service.brokerReport(2L, 11))
+        .isInstanceOf(org.springframework.security.access.AccessDeniedException.class);
+    verifyNoInteractions(holdings, execution);
+  }
+
+  @Test
+  void brokerReportRejectsWrongCustomerAndWrongContractIdentity() {
+    broker.setCustomerId(123L);
+    var row = new org.json.JSONObject("{\"customerId\":999,\"exchange\":\"NC\",\"scripCode\":11,\"tradingSymbol\":\"POLICYBZR\"}");
+    var response = new org.json.JSONObject().put("status", 200).put("data", new org.json.JSONArray().put(row));
+    when(holdings.exposure(broker)).thenReturn(new CoveredCallHoldings.Exposure(response, response));
+    assertThatThrownBy(() -> service.brokerReport(2L, 11)).hasMessageContaining("account identity");
+    row.put("customerId", 123).put("exchange", "NF");
+    assertThatThrownBy(() -> service.brokerReport(2L, 11)).hasMessageContaining("instrument identity");
+    verifyNoInteractions(execution, positions, requests, trades);
+  }
+
+  @Test
   void saleReservesExactSharesAndUsesStandardPipeline() {
     var p = service.submit(order("11111111-1111-1111"), false);
     assertThat(p.getUnits()).isEqualTo(350);
