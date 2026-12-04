@@ -317,6 +317,39 @@ class CoveredCallServiceTest {
   }
 
   @Test
+  void indicativeCombinedPnlUsesFreshQuotesEvenWhenDisplayedStockDepthIsSmall() {
+    var p = service.submit(order("11111111-1111-1111"), false);
+    var option = service.calls(11).getFirst();
+    when(scripts.findById(22)).thenReturn(Optional.of(option));
+    when(requests.findBySource(CoveredCallRules.PREFIX + p.getId())).thenReturn(List.of(
+        TriggerTradeRequestEntity.builder().id(9L).status(TriggeredTradeStatus.EXECUTED).build()));
+    when(trades.findByTriggerRequestId(9L)).thenReturn(List.of(
+        TriggeredTradeSetupEntity.builder().status(TriggeredTradeStatus.EXECUTED)
+            .quantity(350L).actualEntryPrice(53d).build()));
+    var now = java.time.Instant.now();
+    java.util.function.Function<java.time.Instant, org.com.sharekhan.cache.QuoteCacheService.QuoteSnapshot>
+        stockAt = at -> org.com.sharekhan.cache.QuoteCacheService.QuoteSnapshot.builder()
+            .scripCode(11).coherentBook(true).bestBid(1200d).bestAsk(1200.2)
+            .bidQuantity(1d).askQuantity(1d).lastBookAt(at).build();
+    var stockMark = new java.util.concurrent.atomic.AtomicReference<>(stockAt.apply(now));
+    var callMark = org.com.sharekhan.cache.QuoteCacheService.QuoteSnapshot.builder()
+        .scripCode(22).coherentBook(true).bestBid(60d).bestAsk(60.5)
+        .bidQuantity(350d).askQuantity(350d).lastBookAt(now).build();
+    when(books.book(eq(11), eq("NC"), eq(false), anyLong())).thenAnswer(
+        i -> (long) i.getArgument(3) <= 1 ? stockMark.get() : null);
+    when(books.book(eq(22), eq("NF"), eq(true), anyLong())).thenReturn(callMark);
+    clearInvocations(execution);
+    assertThat((java.math.BigDecimal) service.positionViews(2L).getFirst().get("combinedGrossPnl"))
+        .isEqualByComparingTo("67375.00");
+    stockMark.set(stockAt.apply(now.minusSeconds(60)));
+    assertThat(service.positionViews(2L).getFirst().get("combinedGrossPnl")).isNull();
+    stockMark.set(stockAt.apply(now));
+    p.setStockCost(null);
+    assertThat(service.positionViews(2L).getFirst().get("combinedGrossPnl")).isNull();
+    verifyNoInteractions(execution);
+  }
+
+  @Test
   void stockPurchaseQuoteRequiresOnlyMissingShares() {
     var preview =
         service.preview(

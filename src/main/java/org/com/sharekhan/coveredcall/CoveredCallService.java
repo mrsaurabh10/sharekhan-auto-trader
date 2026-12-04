@@ -469,8 +469,9 @@ public class CoveredCallService {
       var stock = scripts.findById(p.getStockCode()).orElse(null);
       Double stockBid = null, buyback = null;
       if ("SELL_CALL".equals(p.getKind()) && option != null && stock != null) {
-        var sq = books.book(stock.getScripCode(), stock.getExchange(), false, p.getUnits());
-        var oq = books.book(option.getScripCode(), option.getExchange(), true, p.getUnits());
+        // A mark is indicative: full-size displayed depth is not required to value the position.
+        var sq = books.book(stock.getScripCode(), stock.getExchange(), false, 0);
+        var oq = books.book(option.getScripCode(), option.getExchange(), true, 0);
         if (BatmanBooks.valid(sq, Instant.now()) && BatmanBooks.valid(oq, Instant.now())) {
           stockBid = sq.getBestBid();
           buyback = oq.getBestAsk();
