@@ -794,10 +794,10 @@ class TradeExecutionServiceBrokerSideEntryTest {
 
         ctx.service.advanceStagedTargetStops(targetOne);
 
-        assertThat(targetTwo.getStopLoss()).isEqualTo(120.0);
-        assertThat(targetThree.getStopLoss()).isEqualTo(120.0);
-        verify(ctx.triggeredRepo).save(targetTwo);
-        verify(ctx.triggeredRepo).save(targetThree);
+        verify(ctx.triggeredRepo).updateOpenStagedStop(2L, 99L, 120.0);
+        verify(ctx.triggeredRepo).updateOpenStagedStop(3L, 99L, 120.0);
+        verify(ctx.triggeredRepo, never()).save(targetTwo);
+        verify(ctx.triggeredRepo, never()).save(targetThree);
     }
 
     @Test
@@ -841,10 +841,10 @@ class TradeExecutionServiceBrokerSideEntryTest {
         first.setExitPrice(93.0);
         ctx.service.advanceStagedTargetStopsAfterTargetExit(first);
 
-        assertThat(second.getStopLoss()).isEqualTo(85.85);
-        assertThat(third.getStopLoss()).isEqualTo(85.85);
-        verify(ctx.triggeredRepo).save(second);
-        verify(ctx.triggeredRepo).save(third);
+        verify(ctx.triggeredRepo).updateOpenStagedStop(9295L, 9290L, 85.85);
+        verify(ctx.triggeredRepo).updateOpenStagedStop(9296L, 9290L, 85.85);
+        verify(ctx.triggeredRepo, never()).save(second);
+        verify(ctx.triggeredRepo, never()).save(third);
     }
 
     @ParameterizedTest
@@ -904,8 +904,8 @@ class TradeExecutionServiceBrokerSideEntryTest {
 
         ctx.service.advanceStagedTargetStops(secondTarget);
 
-        assertThat(finalLeg.getStopLoss()).isEqualTo(140.0);
-        verify(ctx.triggeredRepo).save(finalLeg);
+        verify(ctx.triggeredRepo).updateOpenStagedStop(3L, 99L, 140.0);
+        verify(ctx.triggeredRepo, never()).save(finalLeg);
     }
 
     @Test void strategyRunMembershipSurvivesBrokerPendingEntryAndClosingBlocksSubmission() {

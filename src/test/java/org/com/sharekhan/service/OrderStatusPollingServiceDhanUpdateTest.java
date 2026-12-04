@@ -104,7 +104,7 @@ class OrderStatusPollingServiceDhanUpdateTest {
         verify(engine,never()).syncLinkedEntryRequestStatus(any(),any());
         verify(engine,never()).evaluateOrderFinalStatus(any(),any());
     }
-    @Test void sharedSharekhanTargetRejectionIsReconciledOnAckWithoutRecurringPolling() {
+    @Test void sharedSharekhanTargetRejectionOnAckStopsFallbackPolling() {
         var credential=credentials.findById(7L).orElseThrow();credential.setBrokerName("Sharekhan");credential.setCustomerId(123L);credential.setApiKey("encrypted-api");
         when(((CryptoService)ReflectionTestUtils.getField(service,"cryptoService")).decrypt("encrypted-api")).thenReturn("test-api");
         when(factory.getService("Sharekhan")).thenReturn(broker);
@@ -112,7 +112,10 @@ class OrderStatusPollingServiceDhanUpdateTest {
         when(engine.evaluateOrderFinalStatus(any(),any())).thenReturn(TradeExecutionService.TradeStatus.REJECTED);
         service.onBrokerHint(new org.com.sharekhan.monitoring.BrokerOrderHintEvent("Sharekhan","12345"));assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_FAILED);
         verify(engine,never()).syncLinkedEntryRequestStatus(any(),any());verify(engine,never()).releaseOptionFeedIfUnused(any(),any());
-        assertThat(tasks).isEmpty();verify(broker,times(1)).fetchOrderStatus(any(),any(),eq("12345"));
+        assertThat(tasks).hasSize(1);
+        verify(futures.getFirst()).cancel(false);
+        tasks.getFirst().run();
+        verify(broker,times(1)).fetchOrderStatus(any(),any(),eq("12345"));
     }
     @Test void realDhanNormalizationAndFillEvaluatorCloseTargetAtActualAverageWithoutRest() {
         var tokenStore=mock(org.com.sharekhan.auth.AccessTokenPersistenceService.class);

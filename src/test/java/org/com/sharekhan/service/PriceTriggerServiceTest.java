@@ -1328,6 +1328,38 @@ class PriceTriggerServiceTest {
         verify(tradeExecutionService, never()).squareOff(any(), anyDouble(), anyString());
     }
 
+    @Test
+    void unacknowledgedTargetRepriceCannotResaveAnExitConfirmedWhileItWasInFlight() {
+        var trade = optionTrade(99002L, 999999, 20000);
+        trade.setStatus(TriggeredTradeStatus.TARGET_ORDER_PLACED);
+        trade.setExitOrderId("EXISTING-TARGET-SELL");
+        trade.setStopLoss(100.0);
+        trade.setTarget1(120.0);
+        var closed = optionTrade(99002L, 999999, 20000);
+        closed.setStatus(TriggeredTradeStatus.EXITED_SUCCESS);
+        closed.setExitOrderId("EXISTING-TARGET-SELL");
+        closed.setExitPrice(120.0);
+        when(triggeredRepo.findById(99002L)).thenReturn(Optional.of(trade));
+        when(tradeExecutionService.hasUsableTradedExitPrice(trade, 121.0)).thenReturn(true);
+        when(triggeredRepo.claimIfStatusEquals(99002L, TriggeredTradeStatus.TARGET_ORDER_PLACED.name(),
+                TriggeredTradeStatus.EXIT_TRIGGERED.name(), "TARGET_HIT")).thenAnswer(invocation -> {
+                    trade.setStatus(TriggeredTradeStatus.EXIT_TRIGGERED);
+                    trade.setExitReason("TARGET_HIT");
+                    return 1;
+                });
+        when(tradeExecutionService.modifyExitOrderForTarget(trade, 121.0)).thenAnswer(invocation -> {
+            when(triggeredRepo.findById(99002L)).thenReturn(Optional.of(closed));
+            return false;
+        });
+
+        service.handleTradeWithLock(99002L, 121.0, null);
+
+        verify(triggeredRepo).transitionClaimedTargetOrder(99002L, "EXISTING-TARGET-SELL",
+                TriggeredTradeStatus.TARGET_ORDER_PLACED.name());
+        verify(triggeredRepo, never()).save(any());
+        verify(tradeExecutionService, never()).squareOff(any(), anyDouble(), anyString());
+    }
+
     private TriggeredTradeSetupEntity optionTrade(Long id, Integer scripCode, Integer spotScripCode) {
         return TriggeredTradeSetupEntity.builder()
                 .id(id)

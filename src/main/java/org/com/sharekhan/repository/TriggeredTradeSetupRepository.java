@@ -406,6 +406,17 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
 
     @Modifying
     @Transactional
+    @Query(value = """
+            UPDATE triggered_trade_setups SET status = :status
+            WHERE id = :id AND exit_order_id = :orderId
+              AND status = 'EXIT_TRIGGERED' AND exit_reason = 'TARGET_HIT'
+              AND exited_at IS NULL
+            """, nativeQuery = true)
+    int transitionClaimedTargetOrder(@Param("id") Long id, @Param("orderId") String orderId,
+                                     @Param("status") String status);
+
+    @Modifying
+    @Transactional
     @Query(value = "UPDATE triggered_trade_setups SET exit_order_id = :exitOrderId, exit_order_placed_at = :placedAt WHERE id = :id", nativeQuery = true)
     int setExitOrderId(@Param("id") Long id,
                        @Param("exitOrderId") String exitOrderId,
@@ -453,6 +464,31 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                           @Param("pnl") Double pnl,
                           @Param("tradeCost") Double tradeCost,
                           @Param("effectivePnl") Double effectivePnl);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE triggered_trade_setups
+            SET status = 'EXITED_SUCCESS', exit_price = :price, exited_at = :filledAt,
+                pnl = :pnl, trade_cost = :tradeCost, effective_pnl = :effectivePnl
+            WHERE id = :id AND broker_credentials_id IS NOT DISTINCT FROM :credentialId AND exit_order_id = :orderId
+              AND status IN ('TARGET_ORDER_PLACED', 'EXIT_TRIGGERED', 'EXIT_ORDER_PLACED', 'EXIT_FAILED')
+              AND exited_at IS NULL
+            """, nativeQuery = true)
+    int markSharekhanTargetExited(@Param("id") Long id, @Param("credentialId") Long credentialId,
+                                 @Param("orderId") String orderId, @Param("price") Double price,
+                                 @Param("filledAt") LocalDateTime filledAt, @Param("pnl") Double pnl,
+                                 @Param("tradeCost") Double tradeCost, @Param("effectivePnl") Double effectivePnl);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE triggered_trade_setups SET stop_loss = :stopLoss, use_spot_for_sl = false
+            WHERE id = :id AND target_order_group_id = :groupId
+              AND status IN ('EXECUTED', 'TARGET_ORDER_PLACED') AND exited_at IS NULL
+            """, nativeQuery = true)
+    int updateOpenStagedStop(@Param("id") Long id, @Param("groupId") Long groupId,
+                             @Param("stopLoss") Double stopLoss);
 
     List<TriggeredTradeSetupEntity> findBySymbolAndAppUserIdAndStatus(String symbol, Long appUserId, TriggeredTradeStatus status);
 

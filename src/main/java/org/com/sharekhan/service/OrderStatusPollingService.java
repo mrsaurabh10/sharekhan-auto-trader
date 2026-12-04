@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -35,6 +36,8 @@ import org.springframework.context.event.EventListener;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeParseException;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -82,6 +85,8 @@ public class OrderStatusPollingService {
     private final Map<Route,java.util.Set<String>> dhanRoutes=new ConcurrentHashMap<>();
     private final java.util.Set<String> queuedHints=ConcurrentHashMap.newKeySet();
     private static class DhanBudget {int failures; Instant nextRest=Instant.EPOCH; boolean finalAttempted;}
+    private static final long SHAREKHAN_TARGET_POLL_MS = 60_000L;
+    private static final Duration SHAREKHAN_TARGET_OFF_HOURS_INTERVAL = Duration.ofMinutes(15);
 
     @jakarta.annotation.PreDestroy public void shutdown() {
         executor.shutdownNow();activePolls.clear();pushedReconciliations.clear();dhanCredentials.clear();registrations.clear();dhanRoutes.clear();brokerRoutes.clear();queuedHints.clear();
@@ -230,7 +235,8 @@ public class OrderStatusPollingService {
                 if (trade.getExitOrderId() != null && !trade.getExitOrderId().isEmpty()) {
                     monitorOrderStatus(trade);
                     var registration=registrations.get(String.valueOf(trade.getId()));
-                    if(registration!=null)onBrokerHint(new org.com.sharekhan.monitoring.BrokerOrderHintEvent(registration.broker(),trade.getExitOrderId()));
+                    if(registration!=null && !"Sharekhan".equalsIgnoreCase(registration.broker()))
+                        onBrokerHint(new org.com.sharekhan.monitoring.BrokerOrderHintEvent(registration.broker(),trade.getExitOrderId()));
                     resumedCount++;
                 }
             }
@@ -391,6 +397,9 @@ public class OrderStatusPollingService {
         brokerRoutes.computeIfAbsent(new BrokerRoute(registration.broker().toLowerCase(java.util.Locale.ROOT),registration.orderId()),ignored->ConcurrentHashMap.newKeySet()).add(tradeKey);
 
         DhanBudget budget=new DhanBudget();
+        boolean sharekhanTarget = "Sharekhan".equalsIgnoreCase(registration.broker())
+                && (trade.getStatus() == TriggeredTradeStatus.TARGET_ORDER_PLACED
+                    || (isExitOrder(trade) && "TARGET_HIT".equals(trade.getExitReason())));
         if("DHAN_ORDER_RECONCILIATION_REQUIRED".equals(trade.getReason()))budget.failures=Math.max(1,dhanUnavailableLimit);
         Object reconciliationLock=reconciliationLocks[Math.floorMod(tradeKey.hashCode(),reconciliationLocks.length)];
         Consumer<JSONObject> reconciliation = pushed -> {
@@ -421,9 +430,12 @@ public class OrderStatusPollingService {
                 if (!isBrokerContextUsable(ctx)) {
                     throw new IllegalStateException("No active broker configured for this trade");
                 }
+                if (sharekhanTarget && (!"Sharekhan".equalsIgnoreCase(ctx.getBrokerName())
+                        || (registration.credential() != null
+                            && !Objects.equals(registration.credential(), ctx.getBrokerCredentialsId())))) return;
                 dhan="Dhan".equalsIgnoreCase(ctx.getBrokerName());
                 if(pushed==null) {
-                    if(!dhan && !isMarketOpen(currentTrade.getExchange()))return;
+                    if(!dhan && !sharekhanTarget && !isMarketOpen(currentTrade.getExchange()))return;
                     if(dhan) {
                         if(budget.finalAttempted)return;
                         finalDhanAttempt=!monitorClock.instant().isBefore(dhanDeadline(currentTrade));
@@ -457,6 +469,11 @@ public class OrderStatusPollingService {
                     return; // Do not run entry hooks or submit an exit for an already flat broker position.
                 }
                 TradeStatus tradeStatus = tradeExecutionService.evaluateOrderFinalStatus(currentTrade, response);
+                if (sharekhanTarget && tradeStatus == TradeStatus.FULLY_EXECUTED
+                        && !applySharekhanTargetFill(currentTrade, response, orderIdToMonitor)) {
+                    log.warn("Sharekhan target fill could not be verified for trade {} order {}", currentTrade.getId(), orderIdToMonitor);
+                    return;
+                }
                 if(dhan && tradeStatus!=TradeStatus.NO_RECORDS && (response!=null)) {
                     if(pushed!=null)budget.failures=0;
                     if("DHAN_ORDER_RECONCILIATION_REQUIRED".equals(currentTrade.getReason())
@@ -474,7 +491,6 @@ public class OrderStatusPollingService {
                     budget.finalAttempted=true;stopTimer(tradeKey);return;
                 }
                 if (TradeStatus.FULLY_EXECUTED.equals(tradeStatus)) {
-                    budget.finalAttempted=true;
                     // Determine if this was an exit order or entry order based on which orderId we monitored
                     boolean wasExitOrder = TriggeredTradeStatus.EXIT_ORDER_PLACED.equals(currentTrade.getStatus())
                             || TriggeredTradeStatus.TARGET_ORDER_PLACED.equals(currentTrade.getStatus())
@@ -502,12 +518,17 @@ public class OrderStatusPollingService {
                         // If this was an exit order, prefer an atomic repository update to avoid lost-update concurrency
                         if (wasExitOrder && currentTrade.getExitPrice() != null) {
                             TradeCostCalculator.TradeCharges charges = TradeCostCalculator.calculateCharges(currentTrade);
-                            int updated = tradeRepo.markExitedWithPNL(currentTrade.getId(), TriggeredTradeStatus.EXITED_SUCCESS,
-                                    currentTrade.getExitPrice(), currentTrade.getExitedAt(), currentTrade.getPnl(),
-                                    charges != null ? charges.totalTradeCost() : null,
-                                    charges != null ? charges.effectivePnl() : null);
+                            Double cost = charges != null ? charges.totalTradeCost() : null;
+                            Double net = charges != null ? charges.effectivePnl() : null;
+                            int updated = sharekhanTarget
+                                    ? tradeRepo.markSharekhanTargetExited(currentTrade.getId(), currentTrade.getBrokerCredentialsId(),
+                                            orderIdToMonitor, currentTrade.getExitPrice(), currentTrade.getExitedAt(), currentTrade.getPnl(), cost, net)
+                                    : tradeRepo.markExitedWithPNL(currentTrade.getId(), TriggeredTradeStatus.EXITED_SUCCESS,
+                                            currentTrade.getExitPrice(), currentTrade.getExitedAt(), currentTrade.getPnl(), cost, net);
                             if (updated == 1) {
                                 log.info("✅ markExited updated trade {} to EXITED_SUCCESS", currentTrade.getId());
+                            } else if (sharekhanTarget) {
+                                return;
                             } else {
                                 log.warn("⚠️ markExited returned {} for trade {} - falling back to save", updated, currentTrade.getId());
                                 tradeRepo.save(currentTrade);
@@ -668,17 +689,60 @@ public class OrderStatusPollingService {
             boolean suspended="DHAN_PARTIAL_EXIT_RECONCILIATION_REQUIRED".equals(trade.getReason()) || "DHAN_SESSION_RECONCILIATION_REQUIRED".equals(trade.getReason());
             if(suspended){budget.finalAttempted=true;return;}
         }
-        // Resting broker targets are owned by the order stream. Reconnect/startup catch-up is event driven.
-        if(socket && trade.getStatus()==TriggeredTradeStatus.TARGET_ORDER_PLACED)return;
-        long delay=trade.getStatus()==TriggeredTradeStatus.TARGET_ORDER_PLACED ? Math.max(60000,orderPollDelayMs) : Math.max(orderPollDelayMs,200L);
+        if(dhan && trade.getStatus()==TriggeredTradeStatus.TARGET_ORDER_PLACED)return;
+        long delay = sharekhanTarget || trade.getStatus() == TriggeredTradeStatus.TARGET_ORDER_PLACED
+                ? Math.max(SHAREKHAN_TARGET_POLL_MS, orderPollDelayMs) : Math.max(orderPollDelayMs, 200L);
+        var lastTargetPoll = new java.util.concurrent.atomic.AtomicReference<>(Instant.MIN);
         activePolls.put(tradeKey,executor.scheduleWithFixedDelay(()->{
             if(registrations.get(tradeKey)!=registration)return;
             // The chase already obtains an authoritative snapshot on every iteration.
             if(tradeExecutionService.isEntryOrderChaseActive(trade.getId()) || tradeExecutionService.isExitOrderChaseActive(trade.getId()))return;
+            if (sharekhanTarget) {
+                Instant now = monitorClock.instant();
+                if (!isMarketOpen(trade.getExchange())
+                        && now.isBefore(lastTargetPoll.get().plus(SHAREKHAN_TARGET_OFF_HOURS_INTERVAL))) return;
+                lastTargetPoll.set(now);
+            }
             guarded.accept(null);
             // An inactive exit chase gets one final reconciliation; never poll it indefinitely.
-            if(socket && registrations.get(tradeKey)==registration && registration.status()!=TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION)stopTimer(tradeKey);
+            if(socket && !sharekhanTarget && registrations.get(tradeKey)==registration && registration.status()!=TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION)stopTimer(tradeKey);
         },250L,delay,TimeUnit.MILLISECONDS));
+    }
+
+    private boolean applySharekhanTargetFill(TriggeredTradeSetupEntity trade, JSONObject history, String orderId) {
+        var rows = history == null ? null : history.optJSONArray("data");
+        if (rows == null || trade.getQuantity() == null || trade.getQuantity() <= 0 || trade.getExchange() == null)
+            return false;
+        String exitSide = org.com.sharekhan.util.TradeSide.isShort(trade) ? "B" : "S";
+        for (int index = rows.length() - 1; index >= 0; index--) {
+            var row = rows.optJSONObject(index);
+            if (row == null || !orderId.equals(row.optString("orderId"))
+                    || !trade.getExchange().equalsIgnoreCase(row.optString("exchange"))
+                    || !Objects.equals(trade.getScripCode(), row.optInt("scripCode", -1))
+                    || !exitSide.equalsIgnoreCase(row.optString("buySell"))
+                    || row.optLong("orderQty", -1) != trade.getQuantity()
+                    || row.optLong("execQty", -1) != trade.getQuantity()
+                    || row.optLong("openQty", -1) != 0) continue;
+            double price = row.optDouble("avgPrice");
+            if (!Double.isFinite(price) || price <= 0) continue;
+            LocalDateTime filledAt = LocalDateTime.now(monitorClock.withZone(ZoneId.of("Asia/Kolkata")));
+            String brokerTime = row.optString("updateDate", row.optString("lastModTime"));
+            try {
+                filledAt = LocalDateTime.parse(brokerTime.replace(' ', 'T'));
+            } catch (DateTimeParseException missingBrokerTime) {
+                log.debug("Sharekhan fill time unavailable for trade {} order {}", trade.getId(), orderId);
+            }
+            trade.setExitPrice(price);
+            trade.setExitedAt(filledAt);
+            Double entryPrice = trade.getActualEntryPrice() != null ? trade.getActualEntryPrice() : trade.getEntryPrice();
+            if (entryPrice != null) {
+                int sign = "B".equals(exitSide) ? -1 : 1;
+                trade.setPnl(BigDecimal.valueOf(price).subtract(BigDecimal.valueOf(entryPrice))
+                        .multiply(BigDecimal.valueOf(sign * trade.getQuantity())).doubleValue());
+            }
+            return true;
+        }
+        return false;
     }
 
     static boolean isExitOrder(TriggeredTradeSetupEntity trade) {

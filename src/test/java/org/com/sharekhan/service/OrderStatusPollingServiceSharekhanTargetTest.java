@@ -1,0 +1,153 @@
+package org.com.sharekhan.service;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+
+import org.com.sharekhan.entity.BrokerCredentialsEntity;
+import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
+import org.com.sharekhan.enums.TriggeredTradeStatus;
+import org.com.sharekhan.repository.BrokerCredentialsRepository;
+import org.com.sharekhan.repository.TriggerTradeRequestRepository;
+import org.com.sharekhan.repository.TriggeredTradeSetupRepository;
+import org.com.sharekhan.service.broker.BrokerServiceFactory;
+import org.com.sharekhan.service.broker.SharekhanBrokerService;
+import org.com.sharekhan.ws.WebSocketClientService;
+import org.com.sharekhan.ws.WebSocketSubscriptionHelper;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class OrderStatusPollingServiceSharekhanTargetTest {
+    private final TriggeredTradeSetupRepository trades = mock(TriggeredTradeSetupRepository.class);
+    private final TradeExecutionService engine = mock(TradeExecutionService.class);
+    private final SharekhanBrokerService broker = mock(SharekhanBrokerService.class);
+    private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+    private final ScheduledFuture<?> timer = mock(ScheduledFuture.class);
+    private final TriggeredTradeSetupEntity trade = TriggeredTradeSetupEntity.builder()
+            .id(88L).appUserId(4L).brokerCredentialsId(7L).symbol("LODHA").exchange("NF").scripCode(109724)
+            .status(TriggeredTradeStatus.TARGET_ORDER_PLACED).exitReason("TARGET_HIT")
+            .quantity(625L).lots(1).actualEntryPrice(80.10).entryPrice(80.10)
+            .orderId("223232036").exitOrderId("223232669").build();
+    private OrderStatusPollingService service;
+
+    @BeforeEach
+    void setUp() {
+        var credentials = mock(BrokerCredentialsRepository.class);
+        when(credentials.findById(7L)).thenReturn(Optional.of(BrokerCredentialsEntity.builder()
+                .id(7L).appUserId(4L).brokerName("Sharekhan").customerId(123L).apiKey("test-api-key").build()));
+        var factory = mock(BrokerServiceFactory.class);
+        when(factory.getService("Sharekhan")).thenReturn(broker);
+        service = new OrderStatusPollingService(trades, mock(TriggerTradeRequestRepository.class),
+                mock(WebSocketClientService.class), engine, mock(WebSocketSubscriptionHelper.class), credentials, factory);
+        service.shutdown();
+        ReflectionTestUtils.setField(service, "executor", scheduler);
+        ReflectionTestUtils.setField(service, "telegramNotificationService", mock(TelegramNotificationService.class));
+        ReflectionTestUtils.setField(service, "orderPollDelayMs", 2000L);
+        setTime("2026-12-04T04:32:00Z");
+        when(trades.findById(88L)).thenReturn(Optional.of(trade));
+        when(engine.evaluateOrderFinalStatus(any(), any())).thenCallRealMethod();
+        doAnswer(call -> {
+            call.getArgument(1, Runnable.class).run();
+            return null;
+        }).when(engine).reconcileEntryUnderLock(anyLong(), any(Runnable.class));
+        doReturn(timer).when(scheduler).scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS));
+    }
+
+    @AfterEach
+    void shutDown() {
+        service.shutdown();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TriggeredTradeStatus.class, names = {"TARGET_ORDER_PLACED", "EXIT_TRIGGERED", "EXIT_ORDER_PLACED"})
+    void brokerHistoryClosesExactTargetWithoutWebsocketHint(TriggeredTradeStatus status) {
+        trade.setStatus(status);
+        when(broker.fetchOrderStatus(eq(trade), any(), eq("223232669")))
+                .thenReturn(history("Pending", "223232669", 0, 625), history("Fully Executed", "223232669", 625, 0));
+        var fillTime = LocalDateTime.of(2026, 12, 4, 10, 3, 40);
+        when(trades.markSharekhanTargetExited(88L, 7L, "223232669", 84.0, fillTime, 2437.5, 108.32, 2329.18))
+                .thenReturn(1);
+
+        var poll = startMonitoring();
+        poll.run();
+        assertThat(trade.getStatus()).isEqualTo(status);
+        verify(timer, never()).cancel(false);
+        setTime("2026-12-04T04:35:00Z");
+        poll.run();
+        poll.run();
+
+        assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXITED_SUCCESS);
+        verify(trades).markSharekhanTargetExited(88L, 7L, "223232669", 84.0, fillTime, 2437.5, 108.32, 2329.18);
+        verify(engine).advanceStagedTargetStopsAfterTargetExit(trade);
+        verify(broker, times(2)).fetchOrderStatus(eq(trade), any(), eq("223232669"));
+        verify(broker, never()).placeExitOrder(any(), any(), anyDouble());
+        verify(timer).cancel(false);
+    }
+
+    @Test
+    void partialOrUnrelatedFillKeepsMonitoring() {
+        when(broker.fetchOrderStatus(eq(trade), any(), eq("223232669")))
+                .thenReturn(history("Fully Executed", "223232698", 625, 0), history("Fully Executed", "223232669", 20, 605));
+
+        var poll = startMonitoring();
+        poll.run();
+        poll.run();
+
+        assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.TARGET_ORDER_PLACED);
+        verify(trades, never()).markSharekhanTargetExited(anyLong(), anyLong(), anyString(), anyDouble(), any(), anyDouble(), anyDouble(), anyDouble());
+        verify(timer, never()).cancel(false);
+    }
+
+    @Test
+    void pollsSparinglyOutsideMarketAndSkipsWhenExitChaseOwnsReconciliation() {
+        when(broker.fetchOrderStatus(eq(trade), any(), eq("223232669")))
+                .thenReturn(history("Pending", "223232669", 0, 625));
+        setTime("2026-12-04T11:00:00Z");
+        var poll = startMonitoring();
+        when(engine.isExitOrderChaseActive(88L)).thenReturn(true);
+        poll.run();
+        verifyNoInteractions(broker);
+        when(engine.isExitOrderChaseActive(88L)).thenReturn(false);
+        poll.run();
+        setTime("2026-12-04T11:01:00Z");
+        poll.run();
+        setTime("2026-12-04T11:15:00Z");
+        poll.run();
+        verify(broker, times(2)).fetchOrderStatus(eq(trade), any(), eq("223232669"));
+    }
+
+    private Runnable startMonitoring() {
+        service.monitorOrderStatus(trade);
+        var callback = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).scheduleWithFixedDelay(callback.capture(), eq(250L), eq(60_000L), eq(TimeUnit.MILLISECONDS));
+        return callback.getValue();
+    }
+
+    private void setTime(String instant) {
+        ReflectionTestUtils.setField(service, "monitorClock", Clock.fixed(Instant.parse(instant), ZoneOffset.UTC));
+    }
+
+    private JSONObject history(String status, String orderId, int filled, int open) {
+        return new JSONObject().put("data", new JSONArray().put(new JSONObject()
+                .put("orderId", orderId).put("orderStatus", status).put("scripCode", "109724")
+                .put("exchange", "NF").put("buySell", "S").put("orderQty", 625).put("execQty", filled)
+                .put("openQty", open).put("avgPrice", filled > 0 ? "84.00" : "0")
+                .put("updateDate", "2026-12-04 10:03:40")));
+    }
+}

@@ -1153,6 +1153,8 @@ public class PriceTriggerService {
             } else if (claimed != null && claimed == CLAIM_EXIT_TRIGGERED) {
                 // Claim succeeded — now re-load the entity (outside the short transaction) and proceed to squareOff
                 TriggeredTradeSetupEntity reloaded = triggeredRepo.findById(tradeId).orElseThrow(() -> new RuntimeException("Trade not found after claim: " + tradeId));
+                if (reloaded.getStatus() == TriggeredTradeStatus.EXITED_SUCCESS
+                        || reloaded.getStatus() == TriggeredTradeStatus.COMPLETED) return;
                 
                 // Re-determine effective prices for logging/logic
                 Double slRefPrice = usesSpotForSl(reloaded)
@@ -1214,8 +1216,8 @@ public class PriceTriggerService {
                         boolean modified = tradeExecutionService.modifyExitOrderForTarget(reloaded, confirmedTradedLtp);
                         if (!modified) {
                             try {
-                                reloaded.setStatus(TriggeredTradeStatus.TARGET_ORDER_PLACED);
-                                triggeredRepo.save(reloaded);
+                                triggeredRepo.transitionClaimedTargetOrder(tradeId, reloaded.getExitOrderId(),
+                                        TriggeredTradeStatus.TARGET_ORDER_PLACED.name());
                             } catch (Exception e) {
                                 log.debug("Failed to persist TARGET_ORDER_PLACED status for trade {}: {}", tradeId, e.getMessage());
                             }

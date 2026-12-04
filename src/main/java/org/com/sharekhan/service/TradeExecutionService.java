@@ -5681,9 +5681,7 @@ public class TradeExecutionService {
                         && leg.getStatus() != TriggeredTradeStatus.TARGET_ORDER_PLACED) {
                     continue;
                 }
-                leg.setStopLoss(newStop);
-                leg.setUseSpotForSl(false);
-                triggeredTradeRepo.save(leg);
+                triggeredTradeRepo.updateOpenStagedStop(leg.getId(), completedLeg.getTargetOrderGroupId(), newStop);
             }
         }
     }
@@ -5981,11 +5979,19 @@ public class TradeExecutionService {
                         trade.getId(), trade.getExitOrderId());
                 return new ModifyExitOrderResult(false, "Sharekhan did not acknowledge the exit modification.");
             }
-            trade.setExitReason(exitReason);
-            if (postStatus != null) {
+            if (trade.getStatus() == TriggeredTradeStatus.EXIT_TRIGGERED
+                    && postStatus == TriggeredTradeStatus.EXIT_ORDER_PLACED && "TARGET_HIT".equals(exitReason)) {
+                if (triggeredTradeRepo.transitionClaimedTargetOrder(trade.getId(), trade.getExitOrderId(), postStatus.name()) == 0) {
+                    return new ModifyExitOrderResult(false, "Target order state changed during modification.");
+                }
                 trade.setStatus(postStatus);
+            } else {
+                trade.setExitReason(exitReason);
+                if (postStatus != null) {
+                    trade.setStatus(postStatus);
+                }
+                triggeredTradeRepo.save(trade);
             }
-            triggeredTradeRepo.save(trade);
             log.info("✏️ Modified exit order {} for trade {} to price {}", trade.getExitOrderId(), trade.getId(), safeNewPrice);
             return new ModifyExitOrderResult(true, "Sharekhan modify submitted successfully.");
         } catch (SharekhanAPIException e) {
