@@ -142,6 +142,42 @@ class CoveredCallHoldingsTest {
   }
 
   @Test
+  void aggregatedCashPositionCountsExactBseFillsForCoverageButNotForNseExit() {
+    var base = row().put("dp", 18).put("aval", 18).put("receivable", 0)
+        .put("pledge", 0).put("dpmarginQty", 0).put("holdPrice", 1180);
+    var pos = delivery().put("buyQty", 332).put("netQty", 332);
+    var nse = fill().put("execQty", 10).put("orderQty", 10).put("execPrice", 1176.5);
+    var bse = fill().put("orderId", "302163506").put("exchange", "BC")
+        .put("scripCode", 543390).put("execQty", 322).put("orderQty", 322).put("execPrice", 1178);
+    var h = CoveredCallHoldings.mergeDelivery(response(base), response(pos), response(nse, bse),
+        123L, (exchange, symbol) -> "NC".equals(exchange) ? 6656 : 543390,
+        java.time.LocalDate.of(2026, 12, 2)).getFirst();
+    assertThat(h.eligible()).isEqualTo(350);
+    assertThat(h.otherExchangePositions()).isEqualTo(322);
+    assertThat(h.nseExitEligible()).isEqualTo(28);
+    assertThat(h.averagePrice()).isCloseTo((18 * 1180d + 10 * 1176.5 + 322 * 1178d) / 350,
+        within(0.000001));
+    var settled = CoveredCallHoldings.mergeDelivery(
+        response(base.put("dp", 350).put("aval", 350)), response(), response(), 123L,
+        (exchange, symbol) -> "NC".equals(exchange) ? 6656 : 543390,
+        java.time.LocalDate.of(2026, 12, 3)).getFirst();
+    assertThat(settled.nseExitEligible()).isEqualTo(350);
+  }
+
+  @Test
+  void crossExchangeCoverageRequiresExactMasterAndAggregatePositionProof() {
+    var pos = delivery();
+    var bse = fill().put("exchange", "BC").put("scripCode", 543390);
+    assertThatThrownBy(() -> CoveredCallHoldings.mergeDelivery(response(), response(pos),
+        response(bse), 123L, (exchange, symbol) -> 6656,
+        java.time.LocalDate.of(2026, 12, 2))).isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(() -> CoveredCallHoldings.mergeDelivery(response(),
+        response(pos.put("scripCode", 6656)), response(bse), 123L,
+        (exchange, symbol) -> "NC".equals(exchange) ? 6656 : 543390,
+        java.time.LocalDate.of(2026, 12, 2))).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
   void verifiedDeliveryFillCountsEvenBeforeItAppearsInHoldings() {
     var h = merge(response(), response(delivery()), response(fill())).getFirst();
     assertThat(h.settled()).isZero();

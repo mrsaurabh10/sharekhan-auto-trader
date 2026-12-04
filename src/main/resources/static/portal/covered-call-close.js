@@ -28,6 +28,7 @@
       const quoteLabel=(q,closed)=>q?.ltp>0&&q?.ltpAt?`${money(q.ltp)} · ${new Date(q.ltpAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})} IST · ${closed?'market closed / last available':q.ltpFresh?'live':'last available / stale'}`:'unavailable';
       $('ccCloseReferences').textContent=`Stock LTP: ${quoteLabel(stock,value.market?.stockMarketClosed)}. Call LTP: ${quoteLabel(call,value.market?.callMarketClosed)}. Stock bid: ${stock?.bookFresh?money(stock.bid):'unavailable or stale'} · Call ask: ${call?.bookFresh?money(call.ask):'unavailable or stale'}. Quotes are indicative; your limits are not changed automatically.`;
       $('ccCloseMark').textContent='Indicative combined gross P&L at the quoted bid/ask: '+money(value.combinedMarkGrossPnl)+' · before charges';
+      if(value.stockExitReason)$('ccCloseError').textContent=value.stockExitReason;
       $('ccCloseCallLimit').value=value.callAlreadyClosed?value.callActualBuyback:value.callLimit??(call?.bookFresh?call.ask:'');
       $('ccCloseStockLimit').value=value.stockLimit??(stock?.bookFresh?stock.bid:'');
       $('ccCloseCallLimit').step=value.callTick||'0.05';$('ccCloseStockLimit').step=value.stockTick||'0.05';$('ccCloseCallLimit').min=value.callTick||'0.05';$('ccCloseStockLimit').min=value.stockTick||'0.05';
@@ -42,6 +43,7 @@
       if($('ccAccount').value!==selected.brokerId)throw new Error('Account changed. Close this review and select the position again.');
       const limits=prices();const value=await api(path(selected.id,'close-preview'),limits);
       review={...value,limits};
+      if(value.stockExitReason)$('ccCloseError').textContent=value.stockExitReason;
       $('ccCloseEstimate').textContent=`At reviewed limits: ${value.callAlreadyClosed?'call already closed at':'BUY call at no more than'} ${money(value.reviewCallLimit)}, then SELL exactly ${value.units} shares at no less than ${money(value.reviewStockLimit)}. Combined gross P&L: ${money(value.combinedAtLimits)} before charges. ${value.canConfirm?'Confirm to approve these two legs.':'Submission is unavailable now; refresh and review during the eligible stock session or check the existing exit.'}`;
     }catch(error){$('ccCloseError').textContent=error.message;}
     finally{disable(false);}

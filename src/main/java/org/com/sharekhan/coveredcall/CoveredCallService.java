@@ -144,6 +144,8 @@ public class CoveredCallService {
         "brokerId", id,
         "symbol", s.getTradingSymbol(),
         "checkedAt", Instant.now(),
+        "holdings", holdings.settlementReport(b).stream()
+            .filter(h -> s.getTradingSymbol().equalsIgnoreCase(h.symbol())).toList(),
         "positions", reportRows(snapshot.positions(), b, s),
         "orders", reportRows(snapshot.orders(), b, s));
   }
@@ -201,6 +203,8 @@ public class CoveredCallService {
               Map<String, Object> row = new LinkedHashMap<>();
               row.put("symbol", h.symbol());
               row.put("settled", h.settled());
+              row.put("sameDayBseShares", h.otherExchangePositions());
+              row.put("nseExitEligible", h.nseExitEligible());
               if (h.settlement() != null) {
                 row.put("receivableShares", h.settlement().receivable());
                 row.put("poolShares", h.settlement().pool());

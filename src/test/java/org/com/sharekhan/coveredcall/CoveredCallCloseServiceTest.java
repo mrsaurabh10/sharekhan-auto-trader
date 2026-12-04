@@ -220,6 +220,19 @@ class CoveredCallCloseServiceTest {
   }
 
   @Test
+  void sameDayBseStockCannotTriggerAnNseExitOrEvenTheCallBuyback() {
+    when(holdings.load(broker)).thenReturn(List.of(
+        new CoveredCallHoldings.Holding("POLICYBZR", 18, 350, 1178d, 332, null, 322)));
+    var review = service.review("call", null);
+    assertThat(review.get("canConfirm")).isEqualTo(false);
+    assertThat(review.get("stockExitReason").toString()).contains("Same-day BSE");
+    var l = limits("1111111111111111", 1185d);
+    assertThatThrownBy(() -> service.confirm("call", l)).hasMessageContaining("NSE-sellable");
+    verify(orders, never()).place(any(), any(), anyBoolean(), anyLong(), anyDouble());
+    assertThat(saved).isEmpty();
+  }
+
+  @Test
   void partialCallAndCancelledBuybackNeverSellShares() {
     var j = start();
     when(orders.read(broker, option, true, 350, 50d, "1000", LocalDate.of(2026, 12, 2)))

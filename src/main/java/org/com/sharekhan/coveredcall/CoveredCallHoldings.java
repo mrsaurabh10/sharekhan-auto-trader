@@ -36,7 +36,16 @@ public class CoveredCallHoldings {
       long eligible,
       Double averagePrice,
       long deliveryPositions,
-      Settlement settlement) {
+      Settlement settlement,
+      long otherExchangePositions) {
+    public Holding(String symbol, long settled, long eligible, Double averagePrice,
+        long deliveryPositions, Settlement settlement) {
+      this(symbol, settled, eligible, averagePrice, deliveryPositions, settlement, 0);
+    }
+
+    public long nseExitEligible() {
+      return Math.max(0, eligible - otherExchangePositions);
+    }
     public Holding(String symbol, long settled, long eligible, Double averagePrice) {
       this(symbol, settled, eligible, averagePrice, 0, null);
     }
@@ -64,9 +73,9 @@ public class CoveredCallHoldings {
           SharekhanConsoleSilencer.call(() -> client.getPosition(broker.getCustomerId())),
           SharekhanConsoleSilencer.call(() -> client.getOrder(broker.getCustomerId())),
           broker.getCustomerId(),
-          symbol -> {
+          (exchange, symbol) -> {
             var matches =
-                scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase("NC", symbol).stream()
+                scripts.findByExchangeIgnoreCaseAndTradingSymbolIgnoreCase(exchange, symbol).stream()
                     .filter(x -> x.getExpiry() == null || x.getExpiry().isBlank())
                     .toList();
             if (matches.size() != 1)
@@ -84,6 +93,22 @@ public class CoveredCallHoldings {
 
   protected com.sharekhan.SharekhanConnect createClient(String key, String token) {
     return SharekhanConsoleSilencer.createClient(null, key, token);
+  }
+
+  public List<Holding> settlementReport(BrokerCredentialsEntity broker) {
+    var token = tokens.getSavedTokenInfoForBrokerCredentials(Broker.SHAREKHAN, broker.getId());
+    if (token == null || !Objects.equals(token.getAppUserId(), broker.getAppUserId())
+        || !Objects.equals(token.getCustomerId(), broker.getCustomerId()))
+      throw new ResponseStatusException(CONFLICT, "Account session unavailable");
+    try {
+      var client = createClient(crypto.decrypt(broker.getApiKey()), token.getToken());
+      return parse(SharekhanConsoleSilencer.call(() -> client.getHolding(broker.getCustomerId())),
+          broker.getCustomerId());
+    } catch (ResponseStatusException ex) {
+      throw ex;
+    } catch (Exception ex) {
+      throw new ResponseStatusException(BAD_GATEWAY, "Broker settlement report unavailable");
+    }
   }
 
   public record Exposure(JSONObject positions, JSONObject orders) {}
@@ -163,6 +188,14 @@ public class CoveredCallHoldings {
       Long customer,
       java.util.function.Function<String, Integer> cashCode,
       java.time.LocalDate today) {
+    return mergeDelivery(holdings, positions, orders, customer,
+        (exchange, symbol) -> "NC".equals(exchange) ? cashCode.apply(symbol) : -1, today);
+  }
+
+  static List<Holding> mergeDelivery(
+      JSONObject holdings, JSONObject positions, JSONObject orders, Long customer,
+      java.util.function.BiFunction<String, String, Integer> cashCode,
+      java.time.LocalDate today) {
     Map<String, Holding> result = new LinkedHashMap<>();
     for (var h : parse(holdings, customer)) result.put(h.symbol(), h);
     Set<String> restricted = new HashSet<>();
@@ -207,11 +240,12 @@ public class CoveredCallHoldings {
                   base.settlement()));
         continue;
       }
-      int code = cashCode.apply(symbol);
+      int code = cashCode.apply("NC", symbol);
       int positionCode = p.getInt("scripCode");
       if (code <= 0 || (positionCode != 0 && positionCode != code))
         throw new IllegalArgumentException("Position stock identity mismatch");
       long orderBuys = 0, orderSells = 0;
+      long otherBuys = 0, otherSells = 0;
       double buyValue = 0;
       boolean knownCost = true;
       Set<String> orderIds = new HashSet<>();
@@ -219,13 +253,18 @@ public class CoveredCallHoldings {
         var o = os.getJSONObject(j);
         if (o.getLong("customerId") != customer)
           throw new IllegalArgumentException("Order account mismatch");
+        String orderExchange = o.getString("exchange").toUpperCase(Locale.ROOT);
+        if (orderExchange.equals("NSE")) orderExchange = "NC";
+        if (orderExchange.equals("BSE")) orderExchange = "BC";
+        boolean otherExchange = orderExchange.equals("BC");
+        // Sharekhan's code-zero cash row aggregates both venues. Retain the venue for exit safety.
         if (!symbol.equalsIgnoreCase(o.getString("tradingSymbol").trim())
-            || !Set.of("NC", "NSE").contains(o.getString("exchange").toUpperCase(Locale.ROOT))
+            || !(orderExchange.equals("NC") || positionCode == 0 && otherExchange)
             || !"INVESTMENT".equalsIgnoreCase(o.getString("productType"))) continue;
         long filled = number(o, "execQty");
         if (filled == 0) continue;
         if (!orderIds.add(o.getString("orderId"))
-            || o.getInt("scripCode") != code
+            || o.getInt("scripCode") != cashCode.apply(orderExchange, symbol)
             || !java.time.LocalDate.parse(o.getString("orderDateTime").substring(0, 10))
                 .equals(today)
             || filled > number(o, "orderQty"))
@@ -233,10 +272,14 @@ public class CoveredCallHoldings {
         String side = o.getString("buySell");
         if ("B".equalsIgnoreCase(side)) {
           orderBuys = Math.addExact(orderBuys, filled);
+          if (otherExchange) otherBuys = Math.addExact(otherBuys, filled);
           double price = o.optDouble("execPrice", Double.NaN);
           if (!Double.isFinite(price) || price <= 0) knownCost = false;
           else buyValue += filled * price;
-        } else if ("S".equalsIgnoreCase(side)) orderSells = Math.addExact(orderSells, filled);
+        } else if ("S".equalsIgnoreCase(side)) {
+          orderSells = Math.addExact(orderSells, filled);
+          if (otherExchange) otherSells = Math.addExact(otherSells, filled);
+        }
         else throw new IllegalArgumentException("Unknown delivery fill side");
       }
       if (orderBuys != buys || orderSells != sells)
@@ -275,7 +318,8 @@ public class CoveredCallHoldings {
               eligible,
               cost != null && Double.isFinite(cost) ? cost : null,
               added,
-              base.settlement()));
+              base.settlement(),
+              Math.min(eligible, Math.max(0, Math.subtractExact(otherBuys, otherSells)))));
     }
     return List.copyOf(result.values());
   }

@@ -143,6 +143,13 @@ public class CoveredCallCloseService {
         "canConfirm",
         (j == null || Boolean.TRUE.equals(out.get("canResume")))
             && CoveredCallCloseSession.open(clock.instant()));
+    try {
+      verifyShares(c);
+    } catch (RuntimeException unavailable) {
+      out.put("canConfirm", false);
+      out.put("stockExitReason", unavailable instanceof ResponseStatusException ex
+          ? ex.getReason() : "Stock delivery eligibility could not be verified");
+    }
     out.put("stockTick", c.stock().getTickSize());
     out.put("callTick", c.option().getTickSize());
     out.put("sessionOpen", CoveredCallCloseSession.open(clock.instant()));
@@ -630,7 +637,7 @@ public class CoveredCallCloseService {
     long eligible =
         holdings.load(c.b()).stream()
             .filter(h -> c.p().getSymbol().equals(h.symbol()))
-            .mapToLong(CoveredCallHoldings.Holding::eligible)
+            .mapToLong(CoveredCallHoldings.Holding::nseExitEligible)
             .findFirst()
             .orElse(0);
     long others =
@@ -644,7 +651,8 @@ public class CoveredCallCloseService {
             .mapToLong(CoveredCallPosition::getUnits)
             .sum();
     if (eligible - others < c.p().getUnits())
-      throw bad("Allocated shares are unavailable or reserved elsewhere; stock sale blocked");
+      throw bad("Not enough verified NSE-sellable shares for both-leg closure. Same-day BSE buys"
+          + " remain excluded from the NSE stock sale until settlement; no combined exit submitted.");
   }
 
   /**
