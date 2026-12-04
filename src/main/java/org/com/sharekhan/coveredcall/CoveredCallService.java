@@ -167,15 +167,15 @@ public class CoveredCallService {
       if (!display.equalsIgnoreCase(symbol)
           && !display.toUpperCase(Locale.ROOT).startsWith(symbol.toUpperCase(Locale.ROOT) + " "))
         continue;
-      var instrument = scripts.findById(row.getInt("scripCode")).orElseThrow(
-          () -> new ResponseStatusException(BAD_GATEWAY, "Broker report instrument unavailable"));
+      var instrument = scripts.findById(row.getInt("scripCode")).orElse(null);
       String exchange = row.getString("exchange").toUpperCase(Locale.ROOT);
       if (exchange.equals("NSE")) exchange = "NC";
       if (exchange.equals("NFO")) exchange = "NF";
-      if (!symbol.equalsIgnoreCase(instrument.getTradingSymbol())
-          || !exchange.equals(instrument.getExchange()))
-        throw new ResponseStatusException(BAD_GATEWAY, "Broker report instrument identity mismatch");
       var out = new LinkedHashMap<String, Object>();
+      // Historical report rows can outlive the master. Reading one never authorizes an order.
+      out.put("masterIdentityVerified", instrument != null
+          && symbol.equalsIgnoreCase(instrument.getTradingSymbol())
+          && exchange.equals(instrument.getExchange()));
       for (String field : allowed) if (row.has(field) && !row.isNull(field)) out.put(field, row.get(field));
       result.add(out);
     }

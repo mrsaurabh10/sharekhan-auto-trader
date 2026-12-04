@@ -124,14 +124,26 @@ class CoveredCallServiceTest {
   }
 
   @Test
-  void brokerReportRejectsWrongCustomerAndWrongContractIdentity() {
+  void brokerReportKeepsHistoricalRowsExplicitlyUnverifiedWhenMasterHasExpired() {
+    broker.setCustomerId(123L);
+    var row = new org.json.JSONObject("{\"customerId\":123,\"exchange\":\"NF\",\"scripCode\":99999,\"tradingSymbol\":\"POLICYBZR 29Dec2026 CE 1220\",\"sellQty\":350}");
+    var response = new org.json.JSONObject().put("status", 200).put("data", new org.json.JSONArray().put(row));
+    when(holdings.exposure(broker)).thenReturn(new CoveredCallHoldings.Exposure(response, response));
+    var report = service.brokerReport(2L, 11);
+    assertThat(report.get("positions").toString()).contains("masterIdentityVerified=false", "sellQty=350");
+    verifyNoInteractions(execution, positions, requests, trades);
+  }
+
+  @Test
+  void brokerReportRejectsWrongCustomerAndFlagsUnverifiedContractIdentity() {
     broker.setCustomerId(123L);
     var row = new org.json.JSONObject("{\"customerId\":999,\"exchange\":\"NC\",\"scripCode\":11,\"tradingSymbol\":\"POLICYBZR\"}");
     var response = new org.json.JSONObject().put("status", 200).put("data", new org.json.JSONArray().put(row));
     when(holdings.exposure(broker)).thenReturn(new CoveredCallHoldings.Exposure(response, response));
     assertThatThrownBy(() -> service.brokerReport(2L, 11)).hasMessageContaining("account identity");
     row.put("customerId", 123).put("exchange", "NF");
-    assertThatThrownBy(() -> service.brokerReport(2L, 11)).hasMessageContaining("instrument identity");
+    assertThat(service.brokerReport(2L, 11).get("positions").toString())
+        .contains("masterIdentityVerified=false");
     verifyNoInteractions(execution, positions, requests, trades);
   }
 
