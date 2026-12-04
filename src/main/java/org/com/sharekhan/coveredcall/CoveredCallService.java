@@ -140,14 +140,21 @@ public class CoveredCallService {
       throw bad("Broker reports are currently available for Sharekhan only");
     var s = stock(stockCode);
     var snapshot = holdings.exposure(b);
-    return Map.of(
-        "brokerId", id,
-        "symbol", s.getTradingSymbol(),
-        "checkedAt", Instant.now(),
-        "holdings", holdings.settlementReport(b).stream()
-            .filter(h -> s.getTradingSymbol().equalsIgnoreCase(h.symbol())).toList(),
-        "positions", reportRows(snapshot.positions(), b, s),
-        "orders", reportRows(snapshot.orders(), b, s));
+    var report = new LinkedHashMap<String, Object>();
+    report.put("brokerId", id);
+    report.put("symbol", s.getTradingSymbol());
+    report.put("checkedAt", Instant.now());
+    report.put("positions", reportRows(snapshot.positions(), b, s));
+    report.put("orders", reportRows(snapshot.orders(), b, s));
+    try {
+      report.put("holdings", holdings.settlementReport(b).stream()
+          .filter(h -> s.getTradingSymbol().equalsIgnoreCase(h.symbol())).toList());
+      report.put("holdingsVerified", true);
+    } catch (RuntimeException unavailable) {
+      report.put("holdingsVerified", false);
+      report.put("holdingsError", "Settlement holdings could not be verified; balance is unknown");
+    }
+    return report;
   }
 
   private List<Map<String, Object>> reportRows(

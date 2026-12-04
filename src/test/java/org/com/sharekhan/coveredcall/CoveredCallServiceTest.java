@@ -124,6 +124,17 @@ class CoveredCallServiceTest {
   }
 
   @Test
+  void settlementFailureDoesNotHideVerifiedBrokerPositionsOrImplyZeroHoldings() {
+    var response = new org.json.JSONObject().put("status", 200).put("data", new org.json.JSONArray());
+    when(holdings.exposure(broker)).thenReturn(new CoveredCallHoldings.Exposure(response, response));
+    when(holdings.settlementReport(broker)).thenThrow(new IllegalStateException("unavailable"));
+    var report = service.brokerReport(2L, 11);
+    assertThat(report.get("holdingsVerified")).isEqualTo(false);
+    assertThat(report).containsKeys("positions", "orders").doesNotContainKey("holdings");
+    verifyNoInteractions(execution, positions, requests, trades);
+  }
+
+  @Test
   void brokerReportKeepsHistoricalRowsExplicitlyUnverifiedWhenMasterHasExpired() {
     broker.setCustomerId(123L);
     var row = new org.json.JSONObject("{\"customerId\":123,\"exchange\":\"NF\",\"scripCode\":99999,\"tradingSymbol\":\"POLICYBZR 29Dec2026 CE 1220\",\"sellQty\":350}");
