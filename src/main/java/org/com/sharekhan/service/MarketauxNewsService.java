@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.com.sharekhan.config.MarketauxProperties;
+import org.com.sharekhan.repository.StrategySubscriptionRepository;
+import org.com.sharekhan.strategy.MarketauxSentimentSwingAtrStrategy;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -37,16 +39,20 @@ public class MarketauxNewsService {
     private final MarketauxProperties properties;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
+    private final StrategySubscriptionRepository subscriptionRepository;
 
     @Autowired
-    public MarketauxNewsService(MarketauxProperties properties, ObjectMapper objectMapper) {
-        this(properties, restTemplate(properties), objectMapper);
+    public MarketauxNewsService(MarketauxProperties properties, ObjectMapper objectMapper,
+                                StrategySubscriptionRepository subscriptionRepository) {
+        this(properties, restTemplate(properties), objectMapper, subscriptionRepository);
     }
 
-    MarketauxNewsService(MarketauxProperties properties, RestTemplate restTemplate, ObjectMapper objectMapper) {
+    MarketauxNewsService(MarketauxProperties properties, RestTemplate restTemplate, ObjectMapper objectMapper,
+                         StrategySubscriptionRepository subscriptionRepository) {
         this.properties = properties;
         this.restTemplate = restTemplate;
         this.objectMapper = objectMapper;
+        this.subscriptionRepository = subscriptionRepository;
     }
 
     private static RestTemplate restTemplate(MarketauxProperties properties) {
@@ -66,6 +72,9 @@ public class MarketauxNewsService {
         }
 
         String url = buildUrl(symbols, entities, publishedAfter, publishedBefore, limit, page);
+        if (!hasActiveStrategySubscription()) {
+            throw new StrategySubscriptionRequiredException();
+        }
         try {
             ResponseEntity<String> response = restTemplate.exchange(
                     url, HttpMethod.GET, new HttpEntity<>(new HttpHeaders()), String.class);
@@ -76,6 +85,17 @@ public class MarketauxNewsService {
         } catch (ResourceAccessException ex) {
             log.warn("Marketaux India news request could not be completed: {}", ex.getMessage());
             throw new IllegalStateException("Marketaux request could not be completed.");
+        }
+    }
+
+    boolean hasActiveStrategySubscription() {
+        return subscriptionRepository.existsByTemplateIdIgnoreCaseAndStatusIn(
+                MarketauxSentimentSwingAtrStrategy.TEMPLATE_ID, List.of("ACTIVE", "TRIGGERED"));
+    }
+
+    public static class StrategySubscriptionRequiredException extends IllegalStateException {
+        private StrategySubscriptionRequiredException() {
+            super("Live Marketaux news requires an active Marketaux Sentiment Swing ATR subscription.");
         }
     }
 

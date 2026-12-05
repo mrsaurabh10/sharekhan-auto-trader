@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.com.sharekhan.service.MarketauxNewsService;
 import org.com.sharekhan.entity.MarketauxEntitySentimentEntity;
 import org.com.sharekhan.repository.MarketauxEntitySentimentRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -42,6 +43,8 @@ public class MarketNewsController {
                     symbols, entities, publishedAfter, publishedBefore, limit, page));
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(Map.of("status", "error", "message", ex.getMessage()));
+        } catch (MarketauxNewsService.StrategySubscriptionRequiredException ex) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("status", "error", "message", ex.getMessage()));
         } catch (IllegalStateException ex) {
             log.warn("Unable to fetch India market news: {}", ex.getMessage());
             return ResponseEntity.status(502).body(Map.of("status", "error", "message", ex.getMessage()));

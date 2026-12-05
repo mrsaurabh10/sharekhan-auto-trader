@@ -30,6 +30,9 @@ public class MarketauxIndiaSentimentCollector {
     private final MarketauxEntitySentimentRepository sentimentRepository;
 
     public void collect(LocalDate tradingDate, int slotNumber, LocalDateTime scheduledAt, int articleLimit) {
+        if (!newsService.hasActiveStrategySubscription()) {
+            return;
+        }
         LocalDateTime requestedAt = LocalDateTime.now(INDIA_ZONE);
         MarketauxCollectionRunEntity run;
         try {

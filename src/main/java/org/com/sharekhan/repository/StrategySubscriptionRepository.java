@@ -22,6 +22,7 @@ public interface StrategySubscriptionRepository extends JpaRepository<StrategySu
     @org.springframework.data.jpa.repository.Query("select s from StrategySubscriptionEntity s where s.id=:id")
     java.util.Optional<StrategySubscriptionEntity> lockForRunEntry(@org.springframework.data.repository.query.Param("id") Long id);
     long countByAppUserIdAndStatusIn(Long appUserId, List<String> statuses);
+    boolean existsByTemplateIdIgnoreCaseAndStatusIn(String templateId, List<String> statuses);
     List<StrategySubscriptionEntity> findByStatusOrderByIdDesc(String status);
     List<StrategySubscriptionEntity> findByStatusInOrderByIdDesc(List<String> statuses);
     List<StrategySubscriptionEntity> findByAppUserIdAndStatusInOrderByIdDesc(Long appUserId, List<String> statuses);

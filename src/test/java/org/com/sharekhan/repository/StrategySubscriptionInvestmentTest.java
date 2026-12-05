@@ -2,10 +2,13 @@ package org.com.sharekhan.repository;
 
 import jakarta.persistence.EntityManager;
 import org.com.sharekhan.entity.StrategySubscriptionEntity;
+import org.com.sharekhan.strategy.MarketauxSentimentSwingAtrStrategy;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import java.math.BigDecimal;
+import java.util.List;
+import java.util.Locale;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @DataJpaTest
@@ -18,6 +21,26 @@ class StrategySubscriptionInvestmentTest {
     @Autowired TriggeredTradeSetupRepository trades;
     @Autowired org.com.sharekhan.service.StrategySubscriptionLifecycleService lifecycle;
     @org.springframework.boot.test.mock.mockito.MockBean org.com.sharekhan.onboarding.UserTradingAccess access;
+
+    @Test
+    void findsOnlyActiveOrTriggeredSubscriptionsForTheRequestedTemplate() {
+        String templateId = MarketauxSentimentSwingAtrStrategy.TEMPLATE_ID;
+        List<String> activeStatuses = List.of("ACTIVE", "TRIGGERED");
+        repository.saveAndFlush(StrategySubscriptionEntity.builder()
+                .templateId("OTHER_STRATEGY").symbol("NIFTY").status("ACTIVE").build());
+        var newsSubscription = repository.saveAndFlush(StrategySubscriptionEntity.builder()
+                .templateId(templateId.toLowerCase(Locale.ROOT)).symbol("FNO_UNIVERSE").status("PAUSED").build());
+        assertThat(repository.existsByTemplateIdIgnoreCaseAndStatusIn(templateId, activeStatuses)).isFalse();
+
+        newsSubscription.setStatus("TRIGGERED");
+        repository.saveAndFlush(newsSubscription);
+        assertThat(repository.existsByTemplateIdIgnoreCaseAndStatusIn(templateId, activeStatuses)).isTrue();
+
+        newsSubscription.setStatus("CANCELLED");
+        repository.saveAndFlush(newsSubscription);
+        assertThat(repository.existsByTemplateIdIgnoreCaseAndStatusIn(templateId, activeStatuses)).isFalse();
+    }
+
     @Test void pauseAndResumePersistWithoutResettingDailyCompletion() {
         var owner = new org.com.sharekhan.entity.AppUser(); owner.setUsername("pause-owner");
         users.saveAndFlush(owner);
