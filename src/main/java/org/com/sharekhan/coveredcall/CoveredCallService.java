@@ -412,7 +412,8 @@ public class CoveredCallService {
       row.put("limitPrice", p.getLimitPrice());
       row.put("createdAt", p.getCreatedAt());
       var rs = requests.findBySource(CoveredCallRules.PREFIX + p.getId());
-      var ts = rs.stream().flatMap(r -> trades.findByTriggerRequestId(r.getId()).stream()).toList();
+      var ts = trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+          CoveredCallRules.PREFIX + p.getId(), p.getUserId(), p.getBrokerId());
       row.put(
           "requests",
           rs.stream()
@@ -505,13 +506,15 @@ public class CoveredCallService {
     for (var p : positions.findByBrokerIdOrderByCreatedAtDesc(b.getId())) {
       if (p.isReleased() || p.isCloseStockPending()) continue;
       var rs = requests.findBySource(CoveredCallRules.PREFIX + p.getId());
-      if (rs.size() != 1) continue;
-      var ts = trades.findByTriggerRequestId(rs.getFirst().getId());
+      if (rs.size() > 1) continue;
+      var ts = trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+          CoveredCallRules.PREFIX + p.getId(), p.getUserId(), p.getBrokerId());
       boolean closed =
           !ts.isEmpty()
               && ts.stream().allMatch(t -> t.getStatus() == TriggeredTradeStatus.EXITED_SUCCESS);
       boolean noOrder =
-          rs.getFirst().getStatus() == TriggeredTradeStatus.REJECTED
+          rs.size() == 1
+              && rs.getFirst().getStatus() == TriggeredTradeStatus.REJECTED
               && org.com.sharekhan.exception.EntryNotReadyException.NO_ORDER_REASON.equals(
                   rs.getFirst().getReason())
               && ts.stream().allMatch(t -> t.getOrderId() == null);

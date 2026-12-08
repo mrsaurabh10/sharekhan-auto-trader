@@ -4,13 +4,46 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import java.util.*;
+import org.com.sharekhan.entity.*;
+import org.com.sharekhan.repository.*;
+import org.com.sharekhan.enums.TriggeredTradeStatus;
 import org.json.*;
 import org.junit.jupiter.api.Test;
 
 class CoveredCallExposureTest {
   org.com.sharekhan.repository.ScriptMasterRepository scripts =
       mock(org.com.sharekhan.repository.ScriptMasterRepository.class);
-  CoveredCallExposure service = new CoveredCallExposure(null, null, null, null, scripts);
+  CoveredCallExposure service = new CoveredCallExposure(null, null, null, scripts);
+
+  @Test
+  void permanentFillRecognizesOwnExposureAfterRequestCleanup() {
+    var holdings = mock(CoveredCallHoldings.class);
+    var positions = mock(CoveredCallRepository.class);
+    var trades = mock(TriggeredTradeSetupRepository.class);
+    var broker = BrokerCredentialsEntity.builder().id(2L).appUserId(1L).customerId(123L).build();
+    var p = new CoveredCallPosition();
+    p.setId("retained");
+    p.setUserId(1L);
+    p.setBrokerId(2L);
+    p.setSymbol("POLICYBZR");
+    p.setKind("SELL_CALL");
+    when(positions.findByBrokerIdOrderByCreatedAtDesc(2L)).thenReturn(List.of(p));
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId("covered-call:retained", 1L, 2L))
+        .thenReturn(List.of(TriggeredTradeSetupEntity.builder().id(1L).orderId("EXT-1")
+            .scripCode(22).quantity(350L).actualEntryPrice(53d)
+            .status(TriggeredTradeStatus.EXECUTED).build()));
+    when(scripts.findById(22)).thenReturn(Optional.of(
+        ScriptMasterEntity.builder().scripCode(22).optionType("CE").build()));
+    when(holdings.exposure(broker)).thenReturn(snapshot(response(new JSONObject()
+        .put("customerId", 123).put("tradingSymbol", "POLICYBZR").put("exchange", "NF")
+        .put("netQty", -350).put("scripCode", 22)), response(order())));
+    var retained = new CoveredCallExposure(holdings, positions, trades, scripts);
+    retained.verify(broker, "POLICYBZR");
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId("covered-call:retained", 1L, 2L))
+        .thenReturn(List.of());
+    assertThatThrownBy(() -> retained.verify(broker, "POLICYBZR"))
+        .hasMessageContaining("reconciliation");
+  }
 
   JSONObject response(JSONObject... rows) {
     return new JSONObject().put("status", 200).put("data", new JSONArray(rows));

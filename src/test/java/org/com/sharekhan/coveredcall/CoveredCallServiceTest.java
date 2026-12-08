@@ -295,7 +295,8 @@ class CoveredCallServiceTest {
                     .id(9L)
                     .status(TriggeredTradeStatus.EXECUTED)
                     .build()));
-    when(trades.findByTriggerRequestId(9L))
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+        CoveredCallRules.PREFIX + position.getId(), 3L, 2L))
         .thenReturn(
             List.of(
                 TriggeredTradeSetupEntity.builder()
@@ -317,13 +318,13 @@ class CoveredCallServiceTest {
   }
 
   @Test
-  void indicativeCombinedPnlUsesFreshQuotesEvenWhenDisplayedStockDepthIsSmall() {
+  void cleanedRequestRetainsCombinedPnlAndFreshnessChecksWithThinDepth() {
     var p = service.submit(order("11111111-1111-1111"), false);
     var option = service.calls(11).getFirst();
     when(scripts.findById(22)).thenReturn(Optional.of(option));
-    when(requests.findBySource(CoveredCallRules.PREFIX + p.getId())).thenReturn(List.of(
-        TriggerTradeRequestEntity.builder().id(9L).status(TriggeredTradeStatus.EXECUTED).build()));
-    when(trades.findByTriggerRequestId(9L)).thenReturn(List.of(
+    // No request row remains after nightly cleanup; the fill still values the position.
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+        CoveredCallRules.PREFIX + p.getId(), 3L, 2L)).thenReturn(List.of(
         TriggeredTradeSetupEntity.builder().status(TriggeredTradeStatus.EXECUTED)
             .quantity(350L).actualEntryPrice(53d).build()));
     var now = java.time.Instant.now();

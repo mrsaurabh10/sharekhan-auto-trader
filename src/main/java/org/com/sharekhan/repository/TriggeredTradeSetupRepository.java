@@ -63,6 +63,10 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
 
     List<TriggeredTradeSetupEntity> findBySource(String source);
 
+    /** Permanent covered-call fills survive cleanup of their temporary trigger requests. */
+    List<TriggeredTradeSetupEntity> findBySourceAndAppUserIdAndBrokerCredentialsId(
+            String source, Long appUserId, Long brokerCredentialsId);
+
     boolean existsByBrokerCredentialsIdAndStatusIn(Long brokerCredentialsId, java.util.List<TriggeredTradeStatus> statuses);
 
 

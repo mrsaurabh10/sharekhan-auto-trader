@@ -66,7 +66,7 @@ class CoveredCallCloseServiceTest {
   void setup() {
     service =
         new CoveredCallCloseService(
-            accounts, positions, jobs, brokers, requests, trades, scripts, holdings, exposure,
+            accounts, positions, jobs, brokers, trades, scripts, holdings, exposure,
             quotes, orders, access, tx, audit);
     time("2026-12-02T10:00:00");
     p.setId("call");
@@ -132,12 +132,8 @@ class CoveredCallCloseServiceTest {
     when(positions.findByBrokerIdOrderByCreatedAtDesc(2L)).thenReturn(List.of(p, buy));
     when(scripts.findById(11)).thenReturn(Optional.of(stock));
     when(scripts.findById(22)).thenReturn(Optional.of(option));
-    when(requests.findBySource("covered-call:call"))
-        .thenReturn(List.of(TriggerTradeRequestEntity.builder().id(99L).build()));
-    when(requests.findBySource("covered-call:buy"))
-        .thenReturn(List.of(TriggerTradeRequestEntity.builder().id(98L).build()));
-    when(trades.findByTriggerRequestId(99L)).thenReturn(List.of(call));
-    when(trades.findByTriggerRequestId(98L)).thenReturn(List.of(stockTrade));
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId("covered-call:call", 1L, 2L)).thenReturn(List.of(call));
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId("covered-call:buy", 1L, 2L)).thenReturn(List.of(stockTrade));
     when(trades.findById(100L)).thenReturn(Optional.of(call));
     when(trades.findById(200L)).thenReturn(Optional.of(stockTrade));
     when(holdings.load(broker))
@@ -172,6 +168,18 @@ class CoveredCallCloseServiceTest {
     when(orders.callNet(broker, option)).thenReturn(-350L);
     when(orders.place(broker, option, true, 350, 50d)).thenReturn("1000");
     when(orders.place(broker, stock, false, 350, 1185d)).thenReturn("2000");
+  }
+
+  @Test
+  void cleanedRequestStillAllowsReadOnlyExitReviewButAmbiguousFillsBlock() {
+    var review = service.review("call", null);
+    assertThat(review).containsEntry("units", 350L).containsEntry("callPremium", 56.65);
+    verifyNoInteractions(requests);
+    verify(orders, never()).place(any(), any(), anyBoolean(), anyLong(), anyDouble());
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId("covered-call:call", 1L, 2L))
+        .thenReturn(List.of(call, call));
+    assertThatThrownBy(() -> service.review("call", null))
+        .hasMessageContaining("single fully filled");
   }
 
   void time(String local) {
@@ -460,10 +468,10 @@ class CoveredCallCloseServiceTest {
     other.setSymbol("POLICYBZR");
     other.setCallCode(22);
     other.setUnits(350);
+    other.setUserId(1L);
+    other.setBrokerId(2L);
     when(positions.findByBrokerIdOrderByCreatedAtDesc(2L)).thenReturn(List.of(p, buy, other));
-    when(requests.findBySource("covered-call:other"))
-        .thenReturn(List.of(TriggerTradeRequestEntity.builder().id(97L).build()));
-    when(trades.findByTriggerRequestId(97L))
+    when(trades.findBySourceAndAppUserIdAndBrokerCredentialsId("covered-call:other", 1L, 2L))
         .thenReturn(
             List.of(
                 TriggeredTradeSetupEntity.builder()

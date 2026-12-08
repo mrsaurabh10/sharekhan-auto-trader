@@ -27,7 +27,6 @@ public class CoveredCallCloseService {
   private final CoveredCallRepository positions;
   private final CoveredCallCloseRepository jobs;
   private final BrokerCredentialsRepository brokers;
-  private final TriggerTradeRequestRepository requests;
   private final TriggeredTradeSetupRepository trades;
   private final ScriptMasterRepository scripts;
   private final CoveredCallHoldings holdings;
@@ -68,8 +67,8 @@ public class CoveredCallCloseService {
         || !Objects.equals(b.getAppUserId(), p.getUserId())
         || !"SHAREKHAN".equalsIgnoreCase(b.getBrokerName()))
       throw bad("Choose a supported covered call");
-    var rs = requests.findBySource(CoveredCallRules.PREFIX + p.getId());
-    var ts = rs.stream().flatMap(r -> trades.findByTriggerRequestId(r.getId()).stream()).toList();
+    var ts = trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+          CoveredCallRules.PREFIX + p.getId(), p.getUserId(), p.getBrokerId());
     if (ts.size() != 1)
       throw bad("A single fully filled call entry must be verified before closing");
     var t = ts.getFirst();
@@ -665,8 +664,8 @@ public class CoveredCallCloseService {
       if ((!includeSelected && p.getId().equals(c.p().getId()))
           || !"SELL_CALL".equals(p.getKind())
           || !Objects.equals(p.getCallCode(), c.p().getCallCode())) continue;
-      for (var r : requests.findBySource(CoveredCallRules.PREFIX + p.getId()))
-        for (var t : trades.findByTriggerRequestId(r.getId())) {
+      for (var t : trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+          CoveredCallRules.PREFIX + p.getId(), p.getUserId(), p.getBrokerId())) {
           if (!Set.of(
                   TriggeredTradeStatus.EXECUTED,
                   TriggeredTradeStatus.EXIT_ORDER_PLACED,
@@ -695,8 +694,8 @@ public class CoveredCallCloseService {
     for (var p : positions.findByBrokerIdOrderByCreatedAtDesc(c.b().getId())) {
       if (!"BUY_STOCK".equals(p.getKind())
           || !Objects.equals(p.getStockCode(), c.p().getStockCode())) continue;
-      for (var r : requests.findBySource(CoveredCallRules.PREFIX + p.getId()))
-        for (var t : trades.findByTriggerRequestId(r.getId()))
+      for (var t : trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+          CoveredCallRules.PREFIX + p.getId(), p.getUserId(), p.getBrokerId()))
           if (t.getStatus() == TriggeredTradeStatus.EXECUTED
               && t.getExitOrderId() == null
               && "BUY".equals(t.getEntryAction())

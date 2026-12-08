@@ -109,8 +109,17 @@ class CoveredCallClosePersistenceIntegrationTest {
                       .orderId("9900")
                       .status(TriggeredTradeStatus.EXECUTED)
                       .build());
+              requests.delete(r);
+              requests.flush();
               return b;
             });
+    assertThat(requests.findBySource("covered-call:" + id)).isEmpty();
+    assertThat(trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+        "covered-call:" + id, 1L, account.getId())).hasSize(1);
+    assertThat(trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+        "covered-call:" + id, 999L, account.getId())).isEmpty();
+    assertThat(trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+        "covered-call:" + id, 1L, -1L)).isEmpty();
     var access = mock(UserTradingAccess.class);
     var accounts = mock(CoveredCallService.class);
     when(accounts.account(account.getId())).thenReturn(account);
@@ -135,7 +144,6 @@ class CoveredCallClosePersistenceIntegrationTest {
             positions,
             jobs,
             brokers,
-            requests,
             trades,
             scripts,
             holdings,

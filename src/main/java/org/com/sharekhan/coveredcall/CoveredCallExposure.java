@@ -17,7 +17,6 @@ import org.springframework.web.server.ResponseStatusException;
 public class CoveredCallExposure {
   private final CoveredCallHoldings holdings;
   private final CoveredCallRepository positions;
-  private final TriggerTradeRequestRepository requests;
   private final TriggeredTradeSetupRepository trades;
   private final ScriptMasterRepository scripts;
 
@@ -29,8 +28,8 @@ public class CoveredCallExposure {
     Map<Integer, Long> ownShorts = new HashMap<>();
     for (var p : positions.findByBrokerIdOrderByCreatedAtDesc(broker.getId())) {
       if (!p.getSymbol().equals(symbol)) continue;
-      for (var request : requests.findBySource(CoveredCallRules.PREFIX + p.getId()))
-        for (var trade : trades.findByTriggerRequestId(request.getId())) {
+      for (var trade : trades.findBySourceAndAppUserIdAndBrokerCredentialsId(
+          CoveredCallRules.PREFIX + p.getId(), p.getUserId(), p.getBrokerId())) {
           if (trade.getOrderId() != null) ownOrders.add(trade.getOrderId());
           if ("SELL_CALL".equals(p.getKind())
               && Set.of(
