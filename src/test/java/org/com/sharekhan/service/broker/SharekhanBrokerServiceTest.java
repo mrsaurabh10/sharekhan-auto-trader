@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 class SharekhanBrokerServiceTest {
 
@@ -20,14 +21,17 @@ class SharekhanBrokerServiceTest {
                 .thenReturn(new org.com.sharekhan.auth.TokenStoreService.TokenInfo("saved-test-token","test-key",123L,9L,55L));
         org.mockito.Mockito.doReturn(sdk).when(service).createClient("test-key","saved-test-token");
         var body=new JSONObject().put("status",200).put("data",new org.json.JSONArray().put(new JSONObject()
-            .put("customerId",123L).put("currentCashBalance",10000).put("pendingWithdrawalRequest",0)
+            .put("customerId",123L).put("currentCashBalance","135398.97").put("pendingWithdrawalRequest",0)
             .put("cashBpl",0).put("fnoBpl",0).put("cashPreviousSettlementExposure",0)
-            .put("intradayMarginCash",0).put("fnoPremium",0).put("intradayMarginFno",0).put("holdFunds",0)));
+            .put("intradayMarginCash",0).put("fnoPremium",0).put("intradayMarginFno","-147005.25").put("holdFunds",0)
+            .put("limitAgainstShares","275047.47").put("limitAgainstSharesGrpI","275047.47")));
         org.mockito.Mockito.when(sdk.getFunds("NF",123L)).thenReturn(body);
-        assertThat(service.availableOptionBuyingFunds(trade,context)).hasValue(10000);
+        assertThat(service.availableOptionBuyingFunds(trade,context).orElseThrow()).isCloseTo(-11606.28, within(0.000001));
+        trade.setSource("awr");
+        assertThat(service.availableOptionBuyingFunds(trade,context).orElseThrow()).isCloseTo(263441.19, within(0.000001));
         org.mockito.Mockito.when(tokens.getSavedTokenInfoForBrokerCredentials(org.com.sharekhan.enums.Broker.SHAREKHAN,55L)).thenReturn(null);
         assertThat(service.availableOptionBuyingFunds(trade,context)).isEmpty();
-        org.mockito.Mockito.verify(sdk).getFunds("NF",123L);
+        org.mockito.Mockito.verify(sdk,org.mockito.Mockito.times(2)).getFunds("NF",123L);
         org.mockito.Mockito.verify(tokens,org.mockito.Mockito.never()).getAccessToken(org.mockito.ArgumentMatchers.any(org.com.sharekhan.enums.Broker.class));
         org.mockito.Mockito.verify(tokens,org.mockito.Mockito.never()).getTokenInfoForBrokerCredentials(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any());
     }

@@ -7,20 +7,26 @@ import org.json.JSONObject;
 public final class OptionBuyingFunds {
     private OptionBuyingFunds() {}
 
-    public static OptionalDouble sharekhan(JSONObject response, Long customerId) {
+    public static OptionalDouble sharekhan(JSONObject response, Long customerId, boolean includePledgedShareLimit) {
         try {
             if (response.getInt("status") != 200) return OptionalDouble.empty();
             var rows = response.getJSONArray("data");
             if (rows.length() != 1) return OptionalDouble.empty();
             var row = rows.getJSONObject(0);
             if (row.getLong("customerId") != customerId) return OptionalDouble.empty();
-            // Cash-only lower bound: do not add collateral, unrealised profits or leverage.
+            double available = number(row, "currentCashBalance");
+            if (includePledgedShareLimit) {
+                // Use the reported total once because subgroup limits may overlap.
+                double pledgedShareLimit = row.optDouble("limitAgainstShares", 0d);
+                if (Double.isFinite(pledgedShareLimit) && pledgedShareLimit > 0d) {
+                    available += pledgedShareLimit;
+                }
+            }
             // Conservatively deduct signed utilisation fields in either direction.
-            double cash = number(row, "currentCashBalance");
             for (String key : new String[]{"pendingWithdrawalRequest", "cashBpl", "fnoBpl",
                     "cashPreviousSettlementExposure", "intradayMarginCash", "fnoPremium",
-                    "intradayMarginFno", "holdFunds"}) cash -= Math.abs(number(row, key));
-            return Double.isFinite(cash) ? OptionalDouble.of(cash) : OptionalDouble.empty();
+                    "intradayMarginFno", "holdFunds"}) available -= Math.abs(number(row, key));
+            return Double.isFinite(available) ? OptionalDouble.of(available) : OptionalDouble.empty();
         } catch (Exception ignored) { return OptionalDouble.empty(); }
     }
 

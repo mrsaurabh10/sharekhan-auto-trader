@@ -53,7 +53,7 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
                     || !java.util.Objects.equals(token.getCustomerId(), context.getCustomerId())) return java.util.OptionalDouble.empty();
             var client = createClient(context.getApiKey(), token.getToken());
             var response = SharekhanConsoleSilencer.call(() -> client.getFunds(trade.getExchange(), context.getCustomerId()));
-            return OptionBuyingFunds.sharekhan(response, context.getCustomerId());
+            return OptionBuyingFunds.sharekhan(response, context.getCustomerId(), "awr".equalsIgnoreCase(trade.getSource()));
         } catch (Exception ignored) { return java.util.OptionalDouble.empty(); }
     }
 
