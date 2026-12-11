@@ -1,6 +1,9 @@
 package org.com.sharekhan.controller;
 
 import lombok.RequiredArgsConstructor;
+import org.com.sharekhan.appng.AppNgTrading;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.server.ResponseStatusException;
 import org.com.sharekhan.dto.TriggerRequest;
 import org.com.sharekhan.entity.TriggerTradeRequestEntity;
 import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
@@ -20,6 +23,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.util.List;
+import java.util.UUID;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.com.sharekhan.entity.AdminUser;
 import org.com.sharekhan.repository.AdminUserRepository;
@@ -62,6 +66,9 @@ public class AdminController {
 
     @PersistenceContext
     private EntityManager entityManager;
+
+    @Autowired(required = false)
+    private AppNgTrading appNg;
 
     @GetMapping("/login")
     public String loginPage(Model model, HttpServletRequest request) {
@@ -142,7 +149,22 @@ public class AdminController {
 
     @PostMapping("/trigger-all")
     @ResponseBody
-    public ResponseEntity<?> triggerForAllUsers(@RequestBody TriggerRequest request) {
+    public ResponseEntity<?> triggerForAllUsers(@RequestBody TriggerRequest request,
+                                                @RequestParam(required = false) UUID actionId,
+                                                @RequestParam(required = false) Integer optionId,
+                                                @RequestParam(defaultValue = "0") long revision) {
+        if (AppNgTrading.owns(request.getSource())) {
+            if (appNg == null || actionId == null || optionId == null || request.getSpotScripCode() == null
+                    || request.getQuantity() == null) {
+                return ResponseEntity.badRequest().body(Map.of("message", "The app_ng order is missing its exact contract or action ID."));
+            }
+            try {
+                return ResponseEntity.ok(appNg.buy(new AppNgTrading.Buy(actionId, request.getSpotScripCode(),
+                        optionId, request.getOptionType(), request.getQuantity(), revision > 0, revision)));
+            } catch (ResponseStatusException rejected) {
+                return ResponseEntity.status(rejected.getStatusCode()).body(Map.of("message", rejected.getReason()));
+            }
+        }
         try {
             tradingMessageService.placeForAllSharekhanCustomers(request);
             return ResponseEntity.ok(java.util.Map.of("status", "triggered", "message", "Request submitted for all active users."));

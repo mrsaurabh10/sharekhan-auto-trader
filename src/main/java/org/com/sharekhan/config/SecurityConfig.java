@@ -22,6 +22,9 @@ public class SecurityConfig {
     @Value("${app.admin.pw:admin}")
     private String adminPw;
 
+    @Value("${app.app-ng.remember-key:${APP_APP_NG_REMEMBER_KEY:}}")
+    private String appNgRememberKey;
+
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
@@ -47,7 +50,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/trades/trigger-all", "/api/trades/close-all", "/api/trades/close-all/**",
                             "/api/backtests/**", "/api/sharekhan/historical/**").permitAll()
                         .requestMatchers("/api/auth/**").hasRole("ADMIN")
-                        .requestMatchers("/admin/**", "/api/trades/force-close/**", "/api/trades/trigger-stock-atr-all", "/api/trades/manual-execute").hasRole("ADMIN")
+                        .requestMatchers("/admin/**", "/api/trades/app-ng/**", "/api/trades/force-close/**", "/api/trades/trigger-stock-atr-all", "/api/trades/manual-execute").hasRole("ADMIN")
                         .requestMatchers("/dashboard", "/api/user/**", "/api/brokers/**", "/api/strategies/**",
                             "/api/orders/**", "/api/analytics/**", "/api/trades/**", "/api/scripts/**",
                             "/api/market-news/**").hasAnyRole("ADMIN", "USER")
@@ -79,6 +82,16 @@ public class SecurityConfig {
                 .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin())
                     .referrerPolicy(ref -> ref.policy(org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
                 ;
+
+        if (appNgRememberKey != null && !appNgRememberKey.isBlank()) {
+            http.rememberMe(remember -> remember
+                    .key(appNgRememberKey)
+                    .userDetailsService(adminUserDetailsService)
+                    .rememberMeParameter("app-ng-remember")
+                    .rememberMeCookieName("app-ng-remember")
+                    .useSecureCookie(true)
+                    .tokenValiditySeconds((int) java.time.Duration.ofDays(90).toSeconds()));
+        }
 
         // Exclude H2 console from CSRF protection to allow console POST actions
         http.csrf(csrf -> csrf.ignoringRequestMatchers(

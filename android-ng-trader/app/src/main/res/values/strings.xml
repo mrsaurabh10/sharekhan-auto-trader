@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Natural Gas Trader</string>
+    <string name="missing_credentials">Enter your username and password.</string>
+    <string name="signing_in">Signing in…</string>
+    <string name="current_atm">Current ATM · %1$s</string>
+    <string name="different_atm_strikes">%1$s CE / %2$s PE</string>
+    <string name="waiting_atm">ATM waiting for futures quote or option chain</string>
+</resources>

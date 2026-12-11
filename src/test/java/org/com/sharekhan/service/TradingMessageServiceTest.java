@@ -43,6 +43,8 @@ class TradingMessageServiceTest {
         assertTrue(TradingMessageService.isDuplicateProtectedSource("Sharekhan"));
         assertTrue(TradingMessageService.isDuplicateProtectedSource("stockbazaari"));
         assertFalse(TradingMessageService.isDuplicateProtectedSource("telegram"));
+        assertFalse(TradingMessageService.isDuplicateProtectedSource("awr"));
+        assertFalse(TradingMessageService.isDuplicateProtectedSource("app_ng"));
     }
 
     @Test

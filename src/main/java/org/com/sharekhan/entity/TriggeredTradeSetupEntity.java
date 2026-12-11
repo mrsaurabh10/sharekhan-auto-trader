@@ -134,6 +134,10 @@ public class TriggeredTradeSetupEntity {
 
     private LocalDateTime exitedAt;
 
+    /** Resting sell limit managed by the app_ng Simulator workflow. */
+    private Double appNgLimitPrice;
+    private java.util.UUID appNgLimitId;
+
     private Double exitPrice;
     private Double pnl;
 

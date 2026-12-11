@@ -94,9 +94,12 @@ public class ScriptMasterController {
 
     // Debug endpoint: return raw script master rows for an exchange (useful to inspect NC/BC data)
     @GetMapping("/raw")
-    public ResponseEntity<?> getRawScripts(@RequestParam String exchange) {
+    public ResponseEntity<?> getRawScripts(@RequestParam String exchange,
+                                          @RequestParam(required = false) String instrument) {
         List<ScriptMasterEntity> rows = service.getRawScriptsForExchange(exchange);
-        List<Map<String,Object>> out = rows.stream().map(s -> {
+        List<Map<String,Object>> out = rows.stream()
+                .filter(row -> instrument == null || instrument.equalsIgnoreCase(row.getTradingSymbol()))
+                .map(s -> {
             Map<String,Object> m = new HashMap<>();
             m.put("tradingSymbol", s.getTradingSymbol());
             m.put("scripCode", s.getScripCode());
@@ -104,6 +107,7 @@ public class ScriptMasterController {
             m.put("strikePrice", s.getStrikePrice());
             m.put("expiry", s.getExpiry());
             m.put("optionType", s.getOptionType());
+            m.put("instrumentType", s.getInstrumentType());
             return m;
         }).toList();
         Map<String,Object> resp = new HashMap<>();

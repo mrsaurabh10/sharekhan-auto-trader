@@ -603,7 +603,7 @@ public class TradingMessageService {
      * its value must be a truthy boolean.  Disabled configurations are ignored
      * by UserConfigService, so they also reject the source.
      */
-    private boolean isSourceEnabledForUser(Long appUserId, String source) {
+    public boolean isSourceEnabledForUser(Long appUserId, String source) {
         if (appUserId == null || source == null || source.isBlank()) {
             return false;
         }

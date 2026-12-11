@@ -1,0 +1,798 @@
+package org.com.sharekhan.ng;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.math.BigDecimal;
+import java.text.NumberFormat;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity {
+    static final int GREEN = 0xff106850;
+    static final int RED = 0xffa03936;
+    private static final int BLUE = 0xff234dbe;
+    private static final int TINT = 0xffe6eeff;
+    private static final int INK = 0xff172437;
+    private static final int MUTED = 0xff4e6077;
+    private static final int SURFACE = Color.WHITE;
+    private static final int BACKGROUND = 0xfff4f7fb;
+    private static final int LINE = 0xffdce5f0;
+
+    private final ExecutorService orders = Executors.newSingleThreadExecutor();
+    private final ExecutorService quotes = Executors.newSingleThreadExecutor();
+    private final ExecutorService charts = Executors.newSingleThreadExecutor();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final NumberFormat currency = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"));
+    private TradingApi api;
+    private SavedSignIn savedSignIn;
+    private JSONArray contracts = new JSONArray();
+    private int futureId;
+    private int minutes = 5;
+    private int generation;
+    private int chartGeneration;
+    private boolean polling;
+    private boolean refreshing;
+    private boolean loadingChart;
+    private boolean submitting;
+    private long chartUpdatedAt;
+    private JSONObject snapshot;
+    private String message = "";
+    private Pending pending;
+    private boolean messageIsError;
+
+    private LinearLayout content;
+    private LinearLayout positions;
+    private TextView futurePrice;
+    private TextView priceStatus;
+    private TextView atm;
+    private TextView orderStatus;
+    private TextView runningPnl;
+    private TextView positionCount;
+    private Button ce;
+    private Button pe;
+    private Button retry;
+    private Button fiveMinutes;
+    private Button fifteenMinutes;
+    private Spinner lots;
+    private FuturesChart chart;
+
+    private record Pending(String action, JSONObject body) {}
+
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            if (!polling) return;
+            refresh();
+            if (SystemClock.elapsedRealtime() - chartUpdatedAt > 25_000) refreshChart();
+            handler.postDelayed(this, 1500);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setStatusBarColor(SURFACE);
+        getWindow().setNavigationBarColor(SURFACE);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        currency.setMinimumFractionDigits(2);
+        currency.setMaximumFractionDigits(2);
+        savedSignIn = new SavedSignIn(this);
+        String token = savedSignIn.load();
+        if (token == null) showLogin("");
+        else restoreSignIn(token);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        polling = true;
+        handler.post(ticker);
+    }
+
+    @Override
+    protected void onStop() {
+        polling = false;
+        handler.removeCallbacks(ticker);
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        charts.shutdownNow();
+        quotes.shutdownNow();
+        orders.shutdown();
+        super.onDestroy();
+    }
+
+    private TradingApi newClient() {
+        return new TradingApi(BuildConfig.SERVER_URL, BuildConfig.DEBUG);
+    }
+
+    private void restoreSignIn(String token) {
+        resetLayout();
+        header("Natural Gas Trader", "MCX  ·  SIMULATOR");
+        var box = section();
+        var status = text("Restoring your sign-in…", 15, MUTED);
+        box.addView(status);
+        var retryConnection = button("Retry connection", true);
+        retryConnection.setVisibility(View.GONE);
+        box.addView(retryConnection);
+        retryConnection.setOnClickListener(view -> restoreSignIn(token));
+        orders.execute(() -> {
+            try {
+                var client = newClient();
+                client.restore(token);
+                JSONArray available = client.contracts();
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    api = client;
+                    contracts = available;
+                    showPicker();
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    if (failure instanceof TradingApi.ApiError apiError && (apiError.code == 401 || apiError.code == 403)) {
+                        disconnect("Your saved sign-in expired. Please sign in again.");
+                    } else {
+                        status.setText(error(failure));
+                        retryConnection.setVisibility(View.VISIBLE);
+                    }
+                });
+            }
+        });
+    }
+
+    private void showLogin(String warning) {
+        resetLayout();
+        header("Natural Gas Trader", "MCX  ·  SIMULATOR");
+        var body = section();
+        var intro = text("Sign in to trade", 18, INK);
+        bold(intro);
+        body.addView(intro);
+        var prefs = getPreferences(MODE_PRIVATE);
+        EditText username = field(body, "Username", InputType.TYPE_CLASS_TEXT);
+        username.setText(prefs.getString("username", ""));
+        EditText password = field(body, "Password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        var signIn = button("Sign in", true);
+        body.addView(signIn);
+        var feedback = text(warning, 13, RED);
+        body.addView(feedback);
+        signIn.setOnClickListener(view -> {
+            String user = username.getText().toString().trim();
+            String secret = password.getText().toString();
+            if (user.isEmpty() || secret.isEmpty()) {
+                feedback.setText(R.string.missing_credentials);
+                return;
+            }
+            signIn.setEnabled(false);
+            feedback.setText(R.string.signing_in);
+            orders.execute(() -> {
+                try {
+                    var client = newClient();
+                    JSONArray available = client.signIn(user, secret);
+                    boolean remembered = savedSignIn.save(client.rememberToken());
+                    runOnUiThread(() -> {
+                        if (isDestroyed()) return;
+                        prefs.edit().remove("server").putString("username", user).apply();
+                        password.setText("");
+                        api = client;
+                        contracts = available;
+                        showPicker();
+                        if (!remembered) android.widget.Toast.makeText(this,
+                                "Signed in for this session. Secure sign-in could not be saved.",
+                                android.widget.Toast.LENGTH_LONG).show();
+                    });
+                } catch (Exception failure) {
+                    runOnUiThread(() -> {
+                        feedback.setText(error(failure));
+                        signIn.setEnabled(true);
+                    });
+                }
+            });
+        });
+    }
+
+    private void showPicker() {
+        generation++;
+        chartGeneration++;
+        futureId = 0;
+        snapshot = null;
+        resetLayout();
+        header("Natural Gas Trader", "MCX  ·  SIMULATOR");
+        var box = section();
+        var title = text("Select futures contract", 18, INK);
+        bold(title);
+        box.addView(title);
+        for (int i = 0; i < contracts.length(); i++) {
+            var contract = contracts.optJSONObject(i);
+            if (contract == null) continue;
+            var choice = button("Natural Gas Futures  ·  " + contract.optString("expiry"), false);
+            box.addView(choice, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 8));
+            choice.setOnClickListener(view -> choose(contract));
+        }
+        if (contracts.length() == 0) {
+            box.addView(text("No Natural Gas futures are available in the server contract master.", 14, MUTED));
+        }
+        var signOut = button("Sign out", false);
+        box.addView(signOut, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 12));
+        signOut.setOnClickListener(view -> {
+            var client = api;
+            disconnect("");
+            pending = null;
+            message = "";
+            if (client != null) orders.execute(() -> {
+                try {
+                    client.signOut();
+                } catch (Exception ignored) {
+                    // Local sign-out still succeeds while the server is unreachable.
+                }
+            });
+        });
+    }
+
+    private void choose(JSONObject contract) {
+        generation++;
+        chartGeneration++;
+        futureId = contract.optInt("id");
+        chartUpdatedAt = 0;
+        message = "";
+        resetLayout();
+        header("Natural Gas Futures", "MCX  ·  SIMULATOR");
+        var contractButton = button("Futures expiry " + contract.optString("expiry") + "  ▾", false);
+        content.addView(contractButton, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 0));
+        contractButton.setOnClickListener(view -> showPicker());
+
+        var quote = section();
+        var quoteHeader = row();
+        quote.addView(quoteHeader);
+        var priceBox = column();
+        quoteHeader.addView(priceBox, new LinearLayout.LayoutParams(0, -2, 1));
+        futurePrice = text("—", 29, INK);
+        bold(futurePrice);
+        priceStatus = text("Waiting for futures quote", 12, MUTED);
+        priceBox.addView(futurePrice);
+        priceBox.addView(priceStatus);
+        fiveMinutes = button("5m", minutes == 5);
+        fifteenMinutes = button("15m", minutes == 15);
+        quoteHeader.addView(fiveMinutes);
+        quoteHeader.addView(fifteenMinutes);
+        fiveMinutes.setOnClickListener(view -> changeInterval(5));
+        fifteenMinutes.setOnClickListener(view -> changeInterval(15));
+        chart = new FuturesChart(this);
+        quote.addView(chart, new LinearLayout.LayoutParams(-1, dp(170)));
+
+        var ticket = section();
+        var ticketHeader = row();
+        ticket.addView(ticketHeader);
+        var ticketLabels = column();
+        ticketHeader.addView(ticketLabels, new LinearLayout.LayoutParams(0, -2, 1));
+        var quick = text("Quick trade", 17, INK);
+        bold(quick);
+        atm = text("Waiting for ATM strikes", 12, MUTED);
+        ticketLabels.addView(quick);
+        ticketLabels.addView(atm);
+        ticketHeader.addView(text("Lots", 13, MUTED));
+        lots = new Spinner(this);
+        var lotAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, new String[]{"1", "2", "3"}) {
+            @Override
+            public View getView(int index, View previous, ViewGroup parent) {
+                TextView item = (TextView) super.getView(index, previous, parent);
+                item.setTextColor(INK);
+                item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                item.setPadding(dp(6), 0, 0, 0);
+                return item;
+            }
+        };
+        lotAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        lots.setAdapter(lotAdapter);
+        lots.setContentDescription("Lots per buy");
+        ticketHeader.addView(lots, new LinearLayout.LayoutParams(dp(64), dp(48)));
+        var buttons = row();
+        ticket.addView(buttons, spaced(-1, 6));
+        ce = button("Buy ATM CE", true);
+        pe = button("Buy ATM PE", false);
+        ce.setMinHeight(dp(62));
+        pe.setMinHeight(dp(62));
+        buttons.addView(ce, new LinearLayout.LayoutParams(0, -2, 1));
+        var putParams = new LinearLayout.LayoutParams(0, -2, 1);
+        putParams.setMarginStart(dp(8));
+        buttons.addView(pe, putParams);
+        orderStatus = text("Waiting for trading status…", 13, MUTED);
+        ticket.addView(orderStatus, spaced(-1, 7));
+        retry = button("Retry same order", false);
+        retry.setVisibility(View.GONE);
+        ticket.addView(retry, spaced(-1, 5));
+        retry.setOnClickListener(view -> submitPending());
+
+        var portfolio = section();
+        var portfolioHeader = row();
+        portfolio.addView(portfolioHeader);
+        var left = column();
+        portfolioHeader.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        var open = text("Open positions", 17, INK);
+        bold(open);
+        positionCount = text("", 12, MUTED);
+        left.addView(open);
+        left.addView(positionCount);
+        var right = column();
+        right.setGravity(Gravity.END);
+        portfolioHeader.addView(right);
+        right.addView(text("Running P&L", 12, MUTED));
+        runningPnl = text("—", 20, INK);
+        bold(runningPnl);
+        right.addView(runningPnl);
+        positions = column();
+        portfolio.addView(positions, spaced(-1, 7));
+
+        render();
+        refresh();
+        refreshChart();
+    }
+
+    private void changeInterval(int interval) {
+        if (minutes == interval) return;
+        minutes = interval;
+        chartGeneration++;
+        chart.clear("Loading futures chart…");
+        styleButton(fiveMinutes, minutes == 5);
+        styleButton(fifteenMinutes, minutes == 15);
+        chartUpdatedAt = 0;
+        refreshChart();
+    }
+
+    private void refresh() {
+        if (api == null || futureId == 0 || refreshing || submitting) return;
+        refreshing = true;
+        int requestedFuture = futureId;
+        int requestedGeneration = generation;
+        TradingApi client = api;
+        quotes.execute(() -> {
+            try {
+                JSONObject result = client.screen(requestedFuture);
+                runOnUiThread(() -> {
+                    refreshing = false;
+                    if (isDestroyed() || requestedGeneration != generation) return;
+                    if (submitting) return;
+                    snapshot = result;
+                    render();
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    refreshing = false;
+                    if (isDestroyed() || requestedGeneration != generation || submitting) return;
+                    snapshot = null;
+                    if (failure instanceof TradingApi.ApiError apiError && apiError.code == 401 && pending == null) {
+                        disconnect(error(failure));
+                    } else {
+                        message = error(failure);
+                        messageIsError = true;
+                        render();
+                    }
+                });
+            }
+        });
+    }
+
+    private void refreshChart() {
+        if (api == null || futureId == 0 || loadingChart) return;
+        loadingChart = true;
+        chartUpdatedAt = SystemClock.elapsedRealtime();
+        int requestedFuture = futureId;
+        int requestedInterval = minutes;
+        int requestedGeneration = chartGeneration;
+        TradingApi client = api;
+        charts.execute(() -> {
+            try {
+                JSONArray result = client.chart(requestedFuture, requestedInterval);
+                runOnUiThread(() -> {
+                    loadingChart = false;
+                    if (isDestroyed()) return;
+                    if (requestedGeneration == chartGeneration) chart.show(result);
+                    else {
+                        chartUpdatedAt = 0;
+                        refreshChart();
+                    }
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    loadingChart = false;
+                    if (isDestroyed()) return;
+                    if (requestedGeneration == chartGeneration) chart.clear("Futures candles unavailable");
+                    else {
+                        chartUpdatedAt = 0;
+                        refreshChart();
+                    }
+                });
+            }
+        });
+    }
+
+    private void render() {
+        if (futureId == 0) return;
+        var price = snapshot == null ? null : snapshot.optJSONObject("futuresPrice");
+        futurePrice.setText(price == null ? "—" : money(price.optDouble("amount")));
+        priceStatus.setText(price == null ? "Waiting for futures quote"
+                : price.optBoolean("fresh") ? "Futures CMP" : "Last futures quote · stale");
+        chart.mark(price != null && price.optBoolean("fresh") ? price.optDouble("amount") : null);
+        JSONArray atmTickets = array(snapshot, "atm");
+        var atmCe = side(atmTickets, "CE");
+        var atmPe = side(atmTickets, "PE");
+        if (atmCe != null && atmPe != null) {
+            String strike = strike(atmCe);
+            String putStrike = strike(atmPe);
+            String selection = strike.equals(putStrike) ? strike : getString(R.string.different_atm_strikes, strike, putStrike);
+            atm.setText(getString(R.string.current_atm, selection));
+        } else {
+            atm.setText(R.string.waiting_atm);
+        }
+        JSONArray tickets = array(snapshot, "tickets");
+        setTicket(ce, side(tickets, "CE"), "CE");
+        setTicket(pe, side(tickets, "PE"), "PE");
+        String displayedMessage = message;
+        if (submitting) displayedMessage = "Submitting to Simulator…";
+        if (displayedMessage.isEmpty() && snapshot != null && snapshot.optInt("simulatorAccounts") == 0) {
+            displayedMessage = "No eligible Simulator account has app_ng enabled.";
+        }
+        if (displayedMessage.isEmpty() && pending == null) displayedMessage = "Add uses your held strike. New buys use current ATM.";
+        orderStatus.setText(displayedMessage);
+        orderStatus.setTextColor(messageIsError && !submitting ? RED : MUTED);
+        retry.setVisibility(pending != null && !submitting ? View.VISIBLE : View.GONE);
+        lots.setEnabled(!submitting && pending == null);
+
+        JSONArray open = array(snapshot, "positions");
+        int totalLots = 0;
+        for (int i = 0; i < open.length(); i++) totalLots += open.optJSONObject(i).optInt("lots");
+        String counts = open.length() + (open.length() == 1 ? " position · " : " positions · ") + lotText(totalLots);
+        positionCount.setText(snapshot == null ? "Waiting for positions" : counts
+                + (snapshot.optBoolean("pnlFresh") ? "" : " · stale quotes"));
+        Double total = number(snapshot, "runningPnl");
+        setPnl(runningPnl, total);
+        if (positions.getTag() instanceof String prior && prior.equals(open.toString() + "|" + canSubmit())) return;
+        positions.setTag(open.toString() + "|" + canSubmit());
+        positions.removeAllViews();
+        for (int i = 0; i < open.length(); i++) {
+            var position = open.optJSONObject(i);
+            if (position != null) addPosition(position);
+        }
+    }
+
+    private void setTicket(Button button, JSONObject ticket, String side) {
+        String label = ticket != null && ticket.optBoolean("add") ? "Add to " + side : "Buy ATM " + side;
+        if (ticket != null) {
+            Double value = number(ticket, "cmp");
+            label += "\n" + strike(ticket) + " " + side + " · " + ticket.optString("expiry")
+                    + " · " + (value == null ? "—" : money(value));
+        }
+        button.setText(label);
+        button.setEnabled(canSubmit() && ticket != null && ticket.optBoolean("ready"));
+        button.setOnClickListener(view -> {
+            if (ticket == null) return;
+            JSONObject body = object();
+            put(body, "futureId", futureId);
+            put(body, "optionId", ticket.optInt("optionId"));
+            put(body, "side", side);
+            put(body, "strike", ticket.optDouble("strike"));
+            put(body, "expiry", ticket.optString("expiry"));
+            put(body, "lots", lots.getSelectedItemPosition() + 1);
+            put(body, "add", ticket.optBoolean("add"));
+            put(body, "revision", ticket.optLong("revision"));
+            startAction("buy", body);
+        });
+    }
+
+    private void addPosition(JSONObject position) {
+        var card = column();
+        card.setPadding(dp(10), dp(8), dp(8), dp(8));
+        card.setBackground(background(SURFACE, LINE));
+        positions.addView(card, spaced(-1, 7));
+        var item = row();
+        card.addView(item);
+        var values = column();
+        item.addView(values, new LinearLayout.LayoutParams(0, -2, 1));
+        var name = text(positionName(position), 14, INK);
+        bold(name);
+        values.addView(name);
+        Double cmp = number(position, "cmp");
+        Double average = number(position, "average");
+        values.addView(text(lotText(position.optInt("lots")) + " · Avg " + (average == null ? "—" : money(average))
+                + " · CMP " + (cmp == null ? "—" : money(cmp))
+                + (position.optBoolean("fresh") ? "" : " · stale"), 12, MUTED));
+        var pnl = text("", 13, INK);
+        bold(pnl);
+        setPnl(pnl, number(position, "pnl"));
+        values.addView(pnl);
+        Double limit = number(position, "workingLimit");
+        var action = button(limit == null ? "Close" : "Cancel limit", false);
+        item.addView(action);
+        action.setEnabled(canSubmit());
+        if (limit != null) {
+            card.addView(text("Sell limit working · " + money(limit), 13, BLUE));
+            action.setOnClickListener(view -> startAction("cancel-limit", closeBody(position)));
+        } else {
+            action.setOnClickListener(view -> showClose(position));
+        }
+    }
+
+    private void showClose(JSONObject position) {
+        Double cmp = number(position, "cmp");
+        var summary = positionName(position) + "\n" + lotText(position.optInt("lots"))
+                + " to sell · Option CMP " + (cmp == null ? "—" : money(cmp));
+        new AlertDialog.Builder(this)
+                .setTitle("Close position").setMessage(summary)
+                .setPositiveButton("At CMP · Market", (dialog, which) -> startAction("close", closeBody(position)))
+                .setNeutralButton("Limit", (dialog, which) -> showLimit(position))
+                .setNegativeButton("Back", null).show();
+    }
+
+    private void showLimit(JSONObject position) {
+        var fields = column();
+        fields.setPadding(dp(20), 0, dp(20), 0);
+        EditText price = field(fields, "Minimum sell price (₹)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        var dialog = new AlertDialog.Builder(this).setTitle("Sell " + lotText(position.optInt("lots")) + " · Limit")
+                .setMessage(positionName(position)).setView(fields)
+                .setPositiveButton("Place limit", null).setNegativeButton("Back", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                var limit = new BigDecimal(price.getText().toString().trim());
+                double amount = limit.doubleValue();
+                if (amount <= 0 || !Double.isFinite(amount)) throw new NumberFormatException();
+                var body = closeBody(position);
+                put(body, "limit", amount);
+                dialog.dismiss();
+                startAction("close", body);
+            } catch (NumberFormatException invalid) {
+                price.setError("Enter a positive limit price");
+            }
+        });
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        price.requestFocus();
+    }
+
+    private JSONObject closeBody(JSONObject position) {
+        JSONObject body = object();
+        put(body, "revision", position.optLong("revision"));
+        if (!position.isNull("limitId")) put(body, "limitId", position.optString("limitId"));
+        return body;
+    }
+
+    private boolean canSubmit() {
+        return snapshot != null && pending == null && !submitting;
+    }
+
+    private void startAction(String action, JSONObject body) {
+        if (!canSubmit()) return;
+        put(body, "actionId", UUID.randomUUID().toString());
+        pending = new Pending(action, body);
+        submitPending();
+    }
+
+    private void submitPending() {
+        if (pending == null || submitting || api == null) return;
+        submitting = true;
+        generation++;
+        render();
+        var action = pending;
+        var client = api;
+        orders.execute(() -> {
+            try {
+                String result = client.submit(action.action(), action.body());
+                runOnUiThread(() -> finishAction(result, false, false));
+            } catch (TradingApi.ApiError failure) {
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    finishAction(error(failure), true, false);
+                    if (failure.code == 401) disconnect(error(failure));
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> finishAction("Order status unknown. Retry the same order to check safely.", true, true));
+            }
+        });
+    }
+
+    private void finishAction(String result, boolean failed, boolean uncertain) {
+        if (isDestroyed()) return;
+        submitting = false;
+        if (!uncertain) pending = null;
+        // Hide old executable tickets until the server confirms the new position.
+        snapshot = null;
+        messageIsError = failed;
+        message = result;
+        render();
+        refresh();
+    }
+
+    private void disconnect(String reason) {
+        savedSignIn.clear();
+        api = null;
+        generation++;
+        chartGeneration++;
+        futureId = 0;
+        showLogin(reason);
+    }
+
+    private void resetLayout() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(BACKGROUND);
+        content = column();
+        content.setPadding(dp(15), dp(10), dp(15), dp(20));
+        scroll.addView(content);
+        setContentView(scroll);
+    }
+
+    private void header(String title, String subtitle) {
+        var tag = text(subtitle, 12, BLUE);
+        bold(tag);
+        content.addView(tag);
+        var name = text(title, 23, INK);
+        bold(name);
+        content.addView(name, spaced(-1, 4));
+    }
+
+    private LinearLayout section() {
+        var layout = column();
+        layout.setPadding(dp(12), dp(10), dp(12), dp(10));
+        layout.setBackground(background(SURFACE, LINE));
+        content.addView(layout, spaced(-1, 10));
+        return layout;
+    }
+
+    private EditText field(LinearLayout container, String label, int inputType) {
+        var field = new EditText(this);
+        field.setSingleLine(true);
+        field.setHint(label);
+        field.setContentDescription(label);
+        field.setInputType(inputType);
+        container.addView(field, spaced(-1, 5));
+        return field;
+    }
+
+    private Button button(String label, boolean primary) {
+        var button = new Button(this);
+        button.setAllCaps(false);
+        button.setTextSize(13);
+        button.setMinHeight(dp(48));
+        button.setMinWidth(dp(44));
+        button.setMinimumWidth(dp(44));
+        button.setPadding(dp(8), dp(5), dp(8), dp(5));
+        button.setText(label);
+        styleButton(button, primary);
+        return button;
+    }
+
+    private void styleButton(Button button, boolean primary) {
+        button.setBackgroundTintList(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{LINE, primary ? BLUE : TINT}));
+        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{MUTED, primary ? SURFACE : BLUE}));
+    }
+
+    private GradientDrawable background(int color, int outline) {
+        var shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(13));
+        shape.setStroke(dp(1), outline);
+        return shape;
+    }
+
+    private TextView text(String value, float size, int color) {
+        var label = new TextView(this);
+        label.setText(value);
+        label.setTextSize(size);
+        label.setTextColor(color);
+        return label;
+    }
+
+    private static void bold(TextView label) {
+        label.setTypeface(label.getTypeface(), Typeface.BOLD);
+    }
+
+    private LinearLayout column() {
+        var layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout row() {
+        var layout = new LinearLayout(this);
+        layout.setGravity(Gravity.CENTER_VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout.LayoutParams spaced(int width, int top) {
+        var params = new LinearLayout.LayoutParams(width, -2);
+        params.topMargin = dp(top);
+        return params;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private String money(double amount) {
+        return currency.format(amount);
+    }
+
+    private void setPnl(TextView target, Double value) {
+        target.setText(value == null ? "—" : (value > 0 ? "+" : value < 0 ? "−" : "") + money(Math.abs(value)));
+        target.setTextColor(value != null && value > 0 ? GREEN : value != null && value < 0 ? RED : INK);
+    }
+
+    private static String lotText(int lots) {
+        return lots + (lots == 1 ? " lot" : " lots");
+    }
+
+    private static String positionName(JSONObject position) {
+        return strike(position) + " " + position.optString("side") + " · " + position.optString("expiry");
+    }
+
+    private static String strike(JSONObject item) {
+        return BigDecimal.valueOf(item.optDouble("strike", 0)).stripTrailingZeros().toPlainString();
+    }
+
+    private static Double number(JSONObject source, String key) {
+        return source == null || source.isNull(key) ? null : source.optDouble(key);
+    }
+
+    private static JSONArray array(JSONObject source, String key) {
+        return source == null || source.optJSONArray(key) == null ? new JSONArray() : source.optJSONArray(key);
+    }
+
+    private static JSONObject side(JSONArray list, String side) {
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject row = list.optJSONObject(i);
+            if (row != null && side.equals(row.optString("side"))) return row;
+        }
+        return null;
+    }
+
+    private static JSONObject object() {
+        return new JSONObject();
+    }
+
+    private static void put(JSONObject object, String key, Object value) {
+        try {
+            object.put(key, value);
+        } catch (JSONException invalid) {
+            throw new IllegalArgumentException("Invalid " + key, invalid);
+        }
+    }
+
+    private static String error(Exception failure) {
+        if (failure instanceof TradingApi.ApiError || failure instanceof IllegalArgumentException) {
+            return failure.getMessage();
+        }
+        return "Could not reach the trading server.";
+    }
+}

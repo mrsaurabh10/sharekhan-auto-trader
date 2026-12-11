@@ -1,6 +1,11 @@
 package org.com.sharekhan.controller;
 
+import org.com.sharekhan.appng.AppNgTrading;
 import org.com.sharekhan.dto.ModifyOrderRequest;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.UUID;
 import org.com.sharekhan.dto.UpdateTargetsRequest;
 import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
 import org.com.sharekhan.enums.TriggeredTradeStatus;
@@ -41,10 +46,29 @@ public class TradeExecutionController {
         this.atrPreviousDayTradeLevelService = atrPreviousDayTradeLevelService;
     }
 
+    @Autowired(required = false)
+    private AppNgTrading appNg;
+
     @PostMapping("/square-off/{id}")
     public ResponseEntity<String> squareOff(@PathVariable Long id,
                                             @RequestParam(required = false) Double price,
-                                            @RequestParam(required = false) TriggeredTradeStatus exitOrderStatus) {
+                                            @RequestParam(required = false) TriggeredTradeStatus exitOrderStatus,
+                                            @RequestParam(required = false) UUID actionId,
+                                            @RequestParam(required = false) UUID limitId,
+                                            @RequestParam(defaultValue = "false") boolean cancelLimit) {
+        if (actionId != null || limitId != null || cancelLimit) {
+            if (!currentUserService.isAdmin()) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body("The app_ng pilot requires an administrator.");
+            }
+            if (appNg == null || actionId == null || exitOrderStatus != null) {
+                return ResponseEntity.badRequest().body("The app_ng square-off requires an action ID.");
+            }
+            try {
+                return ResponseEntity.ok(appNg.squareOff(id, actionId, price, limitId, cancelLimit).message());
+            } catch (ResponseStatusException rejected) {
+                return ResponseEntity.status(rejected.getStatusCode()).body(rejected.getReason());
+            }
+        }
         TriggeredTradeStatus requestedExitOrderStatus = exitOrderStatus != null
                 ? exitOrderStatus
                 : TriggeredTradeStatus.EXIT_ORDER_PLACED;

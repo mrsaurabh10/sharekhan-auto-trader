@@ -693,6 +693,7 @@ public class TradeExecutionService {
                                                    boolean requireQuantity,
                                                    boolean attemptBrokerSideEntryOrder) {
 
+        rejectAppNgSource(request);
         if(runCoordinator!=null) runCoordinator.attach(request);
         if(org.com.sharekhan.strategy.mcx.NaturalGasAveragingStrategy.SOURCE.equalsIgnoreCase(request.getSource()) && request.getStrategyRunId()==null)
             throw new InvalidTradeRequestException("NG averaging entries require a server-owned strategy basket");
@@ -1695,11 +1696,19 @@ public class TradeExecutionService {
         return "NC".equalsIgnoreCase(exchange) || "BC".equalsIgnoreCase(exchange);
     }
 
+    private static void rejectAppNgSource(TriggerRequest request) {
+        if (request != null && request.getSource() != null
+                && org.com.sharekhan.appng.AppNgTrading.owns(request.getSource())) {
+            throw new InvalidTradeRequestException("app_ng orders use the signed-in admin trigger endpoint");
+        }
+    }
+
     public TriggeredTradeSetupEntity executeQuickTrade(TriggerRequest request) {
         if (request == null) {
             throw new InvalidTradeRequestException("Quick trade request cannot be null");
         }
 
+        rejectAppNgSource(request);
         if (request.getAction() != null && !"BUY".equalsIgnoreCase(request.getAction())) {
             throw new InvalidTradeRequestException("Quick trades currently support BUY instructions only");
         }
@@ -2221,6 +2230,7 @@ public class TradeExecutionService {
     }
 
     public TriggeredTradeSetupEntity createExecutedTrade(TriggerRequest request) {
+        rejectAppNgSource(request);
         // Reuse logic to resolve script and calculate quantity
         // We can call executeTrade to get the request entity, but we need to intercept it before saving or modify it after
         // Better to extract the common logic or just reuse executeTrade and then immediately convert it.
@@ -2924,6 +2934,11 @@ public class TradeExecutionService {
         // Re-load the trade from DB (within transaction) to avoid races. Claim the trade by setting status
         TriggeredTradeSetupEntity persisted = triggeredTradeRepo.findById(trade.getId())
                 .orElseThrow(() -> new RuntimeException("Trade not found: " + trade.getId()));
+        if (org.com.sharekhan.appng.AppNgTrading.owns(persisted.getSource())
+                && !(org.com.sharekhan.appng.AppNgTrading.MARKET_EXIT.equals(exitReason)
+                || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason))) {
+            throw new IllegalArgumentException("Use the app_ng square-off workflow for this Simulator trade.");
+        }
         if (coveredCallGuard != null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(persisted.getSource())) coveredCallGuard.exitAllowed(persisted);
 
         if(naturalGasScalpSessionClose!=null && !NaturalGasScalpSessionCloseService.REASON.equals(exitReason)
@@ -3178,6 +3193,13 @@ public class TradeExecutionService {
             boolean buy=!TradeSide.isShort(trigger);var quantity=buy?q.getAskQuantity():q.getBidQuantity();double price=buy?q.getBestAsk():q.getBestBid();
             if(quantity==null||quantity<trigger.getQuantity()||(buy?price>trigger.getEntryPrice()+1e-7:price<trigger.getEntryPrice()-1e-7))throw new EntryNotReadyException("Batman book moved beyond admitted price/quantity");
             return brokerService.placeOrder(trigger,ctx,price);
+        }
+        if (org.com.sharekhan.appng.AppNgTrading.owns(trigger.getSource())) {
+            if (!(brokerService instanceof org.com.sharekhan.service.broker.SimulatorBrokerService)
+                    || trigger.getBrokerCredentialsId() == null || !trigger.getBrokerCredentialsId().equals(ctx.getBrokerCredentialsId())) {
+                throw new InvalidTradeRequestException("app_ng requires the selected Simulator credential");
+            }
+            return brokerService.placeOrder(trigger, ctx, ltp);
         }
         OrderPlacementResult lastResult = null;
         String orderId = null;
@@ -4946,6 +4968,11 @@ public class TradeExecutionService {
         if (brokerService == null) {
             throw new IllegalStateException("No broker service found for: " + exitCtx.getBrokerName());
         }
+        if (org.com.sharekhan.appng.AppNgTrading.owns(persisted.getSource())
+                && (!(brokerService instanceof org.com.sharekhan.service.broker.SimulatorBrokerService)
+                || !Objects.equals(persisted.getBrokerCredentialsId(), exitCtx.getBrokerCredentialsId()))) {
+            throw new IllegalStateException("app_ng requires the original Simulator credential");
+        }
         // Keep subsequent polling pinned to the broker that accepted this exit.
         persisted.setBrokerCredentialsId(exitCtx.getBrokerCredentialsId());
 
@@ -6522,7 +6549,7 @@ public class TradeExecutionService {
         if (source == null || source.isBlank()) {
             return getRecentExecutionsForUser(userId, statusList, pageable, scope);
         }
-        if (userId == null) {
+        if (userId == null && !isSimulatorDashboardScope(scope)) {
             return getRecentExecutionsForUser(userId, statusList, pageable, scope);
         }
 

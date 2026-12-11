@@ -10,6 +10,10 @@ import java.util.List;
 import java.util.Optional;
 
 public interface ScriptMasterRepository extends JpaRepository<ScriptMasterEntity, Integer> {
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from ScriptMasterEntity s where s.scripCode = :code")
+    Optional<ScriptMasterEntity> lockByScripCode(@Param("code") int code);
+
     boolean existsByTickSizeIsNull();
     Optional<ScriptMasterEntity> findByTradingSymbol(String tradingSymbol);
 
