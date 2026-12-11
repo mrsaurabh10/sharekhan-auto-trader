@@ -525,7 +525,7 @@ public final class MainActivity extends Activity {
         Double cmp = number(position, "cmp");
         Double average = number(position, "average");
         values.addView(text(lotText(position.optInt("lots")) + " · Avg " + (average == null ? "—" : money(average))
-                + " · CMP " + (cmp == null ? "—" : money(cmp))
+                + " · Option CMP " + (cmp == null ? "—" : money(cmp))
                 + (position.optBoolean("fresh") ? "" : " · stale"), 12, MUTED));
         var pnl = text("", 13, INK);
         bold(pnl);

@@ -4,6 +4,10 @@ import java.time.*;
 import java.util.*;
 import org.com.sharekhan.auth.AccessTokenPersistenceService;
 import org.com.sharekhan.cache.LtpCacheService;
+import org.com.sharekhan.cache.QuoteCacheService;
+import org.com.sharekhan.appng.AppNgMarket;
+import org.com.sharekhan.strategy.mcx.NaturalGasMarketData;
+import org.com.sharekhan.ws.WebSocketSubscriptionService;
 import org.com.sharekhan.dhan.DhanOrderClient;
 import org.com.sharekhan.entity.*;
 import org.com.sharekhan.enums.TriggeredTradeStatus;
@@ -25,7 +29,10 @@ class RunningTradePnlServiceTest {
     AccessTokenPersistenceService tokens=mock(AccessTokenPersistenceService.class);
     CryptoService crypto=mock(CryptoService.class);
     DhanOrderClient http=mock(DhanOrderClient.class);
-    RunningTradePnlService service=new RunningTradePnlService(prices,brokers,trades,tokens,crypto,http);
+    QuoteCacheService quotes = new QuoteCacheService();
+    AppNgMarket appNgMarket = new AppNgMarket(mock(ScriptMasterRepository.class),
+            mock(NaturalGasMarketData.class), quotes, mock(WebSocketSubscriptionService.class));
+    RunningTradePnlService service=new RunningTradePnlService(prices,brokers,trades,tokens,crypto,http,appNgMarket);
     Instant now=Instant.parse("2026-10-19T14:00:00Z");
     TriggeredTradeSetupEntity trade=TriggeredTradeSetupEntity.builder().id(10328L).appUserId(4L).brokerCredentialsId(6L)
         .symbol("NIFTY").scripCode(51346).exchange("NF").strikePrice(22850d).optionType("CE").expiry("27/10/2026")
@@ -97,5 +104,34 @@ class RunningTradePnlServiceTest {
     @Test void missingMarksNeverFabricateZeroAndPendingFillIsNotUnrealizedProfit() {
         trade.setStatus(TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION);assertThat(service.snapshot(trade)).isEmpty();
         trade.setStatus(TriggeredTradeStatus.EXECUTED);trade.setBrokerCredentialsId(null);assertThat(service.snapshot(trade)).isEmpty();
+    }
+    @Test
+    void appNgUsesTheHeldOptionStreamWhenTheFuturesAndAtmQuotesMove() {
+        time(Instant.now().plusSeconds(1));
+        trade.setSource("app_ng");
+        trade.setExchange("MX");
+        trade.setSymbol("NATURALGAS");
+        trade.setScripCode(586587);
+        trade.setSpotScripCode(578249);
+        trade.setStrikePrice(370d);
+        trade.setQuantity(1250L);
+        trade.setActualEntryPrice(24.90);
+
+        quotes.recordQuote(578249, null, null, 374d, "SHAREKHAN_WS", "MX", "scrip:578249", null, null);
+        quotes.recordQuote(586627, null, null, 23.75, "SHAREKHAN_WS", "MX", "scrip:586627", null, null);
+        quotes.recordQuote(586587, null, null, 25.95, "POLL", "MX", "scrip:586587", null, null);
+        prices.updateLtp(586587, 23.75);
+        assertThat(service.snapshot(trade)).isEmpty();
+
+        quotes.recordQuote(586587, null, null, 26.05, "SHAREKHAN_WS", "MX", "scrip:586587", null, null);
+        var heldMark = service.snapshot(trade).orElseThrow();
+        assertThat(heldMark.price()).isEqualByComparingTo("26.05");
+        assertThat(heldMark.runningPnl()).isEqualByComparingTo("1437.50");
+
+        quotes.recordQuote(586627, null, null, 25.10, "SHAREKHAN_WS", "MX", "scrip:586627", null, null);
+        assertThat(service.snapshot(trade)).contains(heldMark);
+        quotes.recordQuote(586587, null, null, 25.10, "SHAREKHAN_WS", "MX", "scrip:586627", null, null);
+        assertThat(service.snapshot(trade)).isEmpty();
+        verifyNoInteractions(http);
     }
 }

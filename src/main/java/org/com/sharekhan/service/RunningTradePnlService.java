@@ -8,6 +8,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.RequiredArgsConstructor;
+import org.com.sharekhan.appng.AppNgMarket;
+import org.com.sharekhan.appng.AppNgTrading;
 import org.com.sharekhan.auth.AccessTokenPersistenceService;
 import org.com.sharekhan.cache.LtpCacheService;
 import org.com.sharekhan.dhan.*;
@@ -28,6 +30,7 @@ public class RunningTradePnlService {
     private final AccessTokenPersistenceService tokens;
     private final CryptoService crypto;
     private final DhanOrderClient client;
+    private final AppNgMarket appNgMarket;
     private static final Set<TriggeredTradeStatus> OPEN=EnumSet.of(TriggeredTradeStatus.EXECUTED,
         TriggeredTradeStatus.TARGET_ORDER_PLACED,TriggeredTradeStatus.EXIT_ORDER_PLACED);
     private static final Set<TriggeredTradeStatus> EXPOSURE=EnumSet.of(TriggeredTradeStatus.EXECUTED,
@@ -46,6 +49,16 @@ public class RunningTradePnlService {
     public Optional<Snapshot> snapshot(TriggeredTradeSetupEntity trade) {
         if(trade==null || trade.getId()==null || trade.getStatus()==null || !OPEN.contains(trade.getStatus())
             || trade.getQuantity()==null || trade.getQuantity()<=0 || !positive(trade.getActualEntryPrice())) return Optional.empty();
+        if (AppNgTrading.owns(trade.getSource())) {
+            if (trade.getScripCode() == null || !"MX".equalsIgnoreCase(trade.getExchange())
+                    || !("CE".equals(trade.getOptionType()) || "PE".equals(trade.getOptionType()))) {
+                return Optional.empty();
+            }
+            return appNgMarket.exactLtp(trade.getScripCode())
+                    .filter(quote -> !quote.getLastLtpAt().isAfter(clock.instant()))
+                    .map(quote -> mark(trade, BigDecimal.valueOf(quote.getLastTradedPrice()),
+                            quote.getLastLtpAt(), "Sharekhan exact option LTP"));
+        }
         String identity=Arrays.asList(trade.getAppUserId(),trade.getBrokerCredentialsId(),trade.getOrderId(),
             trade.getExchange(),trade.getSymbol(),trade.getExpiry(),trade.getStrikePrice(),trade.getOptionType(),
             trade.getQuantity(),trade.getActualEntryPrice(),trade.getEntryAction(),trade.getSource(),trade.getBrokerExecutionProduct()).toString();

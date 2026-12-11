@@ -58,10 +58,11 @@ final class Positions {
         boolean complete = true;
         boolean fresh = true;
         for (var position : groups.values()) {
-            positions.put(position.json());
-            sum = sum.add(position.pnl);
-            complete &= position.complete;
-            fresh &= position.fresh;
+            positions.put(position.json(now));
+            BigDecimal pnl = position.pnl();
+            if (pnl == null) complete = false;
+            else sum = sum.add(pnl);
+            fresh &= position.fresh(now);
         }
         return screen.put("positions", positions).put("pnlFresh", fresh)
                 .put("runningPnl", complete ? sum.setScale(2, RoundingMode.HALF_UP) : JSONObject.NULL);
@@ -73,12 +74,10 @@ final class Positions {
         private int lots;
         private long units;
         private BigDecimal cost = BigDecimal.ZERO;
-        private BigDecimal pnl = BigDecimal.ZERO;
-        private boolean complete = true;
+
         private boolean costKnown = true;
-        private boolean fresh = true;
         private Instant observed;
-        private Double cmp;
+        private BigDecimal cmp;
         private Double limit;
         private String limitId;
 
@@ -93,14 +92,12 @@ final class Positions {
             units += quantity;
             if (row.isNull("actualEntryPrice")) costKnown = false;
             else cost = cost.add(decimal(row, "actualEntryPrice").multiply(BigDecimal.valueOf(quantity)));
-            if (row.isNull("runningPnl")) complete = false;
-            else pnl = pnl.add(decimal(row, "runningPnl"));
             Instant tick = time(row.optString("runningPnlAsOf"));
-            boolean usable = tick != null && !tick.isAfter(now) && !row.isNull("lastKnownPrice");
-            fresh &= usable && !tick.isBefore(now.minusSeconds(15));
+            boolean usable = tick != null && !tick.isAfter(now) && !row.isNull("lastKnownPrice")
+                    && decimal(row, "lastKnownPrice").signum() > 0;
             if (usable && (observed == null || tick.isAfter(observed))) {
                 observed = tick;
-                cmp = row.getDouble("lastKnownPrice");
+                cmp = decimal(row, "lastKnownPrice");
             }
             if (!row.isNull("appNgLimitPrice")) {
                 limit = row.getDouble("appNgLimitPrice");
@@ -108,13 +105,23 @@ final class Positions {
             }
         }
 
-        JSONObject json() throws JSONException {
+        BigDecimal pnl() {
+            return cmp == null || !costKnown ? null
+                    : cmp.multiply(BigDecimal.valueOf(units)).subtract(cost).setScale(2, RoundingMode.HALF_UP);
+        }
+
+        boolean fresh(Instant now) {
+            return observed != null && !observed.isBefore(now.minusSeconds(15));
+        }
+
+        JSONObject json(Instant now) throws JSONException {
+            BigDecimal pnl = pnl();
             return new JSONObject().put("revision", revision)
                     .put("strike", contract.getDouble("strikePrice")).put("side", contract.getString("optionType"))
                     .put("expiry", contract.getString("expiry")).put("lots", lots)
                     .put("average", costKnown ? cost.divide(BigDecimal.valueOf(units), 8, RoundingMode.HALF_UP) : JSONObject.NULL)
                     .put("cmp", cmp == null ? JSONObject.NULL : cmp)
-                    .put("pnl", complete ? pnl : JSONObject.NULL).put("fresh", fresh)
+                    .put("pnl", pnl == null ? JSONObject.NULL : pnl).put("fresh", fresh(now))
                     .put("workingLimit", limit == null ? JSONObject.NULL : limit)
                     .put("limitId", limitId == null ? JSONObject.NULL : limitId);
         }

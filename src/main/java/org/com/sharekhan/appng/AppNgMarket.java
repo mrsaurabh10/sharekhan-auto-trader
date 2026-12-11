@@ -34,7 +34,7 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-class AppNgMarket {
+public class AppNgMarket {
     static final String SYMBOL = "NATURALGAS";
     static final String EXCHANGE = "MX";
     static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
@@ -130,11 +130,17 @@ class AppNgMarket {
         });
     }
 
+    /** The last traded price carried by the exact MCX contract's Sharekhan stream. */
+    public Optional<QuoteSnapshot> exactLtp(int code) {
+        return quotes.getSharekhanSnapshot(code)
+                .filter(quote -> positive(quote.getLastTradedPrice()))
+                .filter(quote -> identity(code, quote.getLtpSource(), quote.getLtpProviderIdentity(), quote.getLtpExchange()))
+                .filter(quote -> quote.getLastLtpAt() != null);
+    }
+
     Price price(int code) {
-        QuoteSnapshot quote = quotes.getSharekhanSnapshot(code).orElse(null);
-        if (quote == null || !positive(quote.getLastTradedPrice())
-                || !identity(code, quote.getLtpSource(), quote.getLtpProviderIdentity(), quote.getLtpExchange())) return null;
-        return new Price(quote.getLastTradedPrice(), fresh(quote.getLastLtpAt(), Instant.now()));
+        return exactLtp(code).map(quote -> new Price(quote.getLastTradedPrice(),
+                fresh(quote.getLastLtpAt(), Instant.now()))).orElse(null);
     }
 
     Optional<QuoteSnapshot> book(int code) {

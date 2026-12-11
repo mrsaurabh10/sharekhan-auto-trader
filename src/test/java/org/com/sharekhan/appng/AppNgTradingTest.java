@@ -147,6 +147,8 @@ class AppNgTradingTest {
         var moved = trading.snapshot(FUTURE);
         assertThat(moved.atm()).extracting(AppNgTrading.Ticket::optionId).containsExactly(CALL_300, PUT_300);
         assertThat(moved.tickets()).extracting(AppNgTrading.Ticket::optionId).containsExactly(CALL_290, PUT_300);
+        assertThat(moved.atm().getFirst().cmp()).isEqualTo(10.1);
+        assertThat(moved.tickets().getFirst().cmp()).isEqualTo(14.2);
         var add = buy(CALL_290, true, initial.getId());
         trading.buy(add);
         assertThat(open()).hasSize(2).allMatch(leg -> leg.getScripCode() == CALL_290);
