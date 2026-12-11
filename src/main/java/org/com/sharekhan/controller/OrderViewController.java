@@ -17,12 +17,14 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -66,6 +68,9 @@ public class OrderViewController {
     public ResponseEntity<?> getExecuted(@RequestParam(name = "userId", required = false) Long userId,
                                          @RequestParam(name = "status", required = false) List<String> statuses,
                                          @RequestParam(name = "source", required = false) String source,
+                                         @RequestParam(name = "exitedOn", required = false)
+                                         @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+                                         LocalDate exitedOn,
                                          @RequestParam(name = "scope", defaultValue = "own") String scope,
                                          @RequestParam(defaultValue = "0") int page,
                                          @RequestParam(defaultValue = "10") int size) {
@@ -74,8 +79,12 @@ public class OrderViewController {
                 Sort.Order.desc("id")));
         Long scopedUserId = currentUserService.scopedUserId(userId);
         String orderScope = normalizeOrderScopeForSession(scope);
-        Page<TriggeredTradeSetupEntity> executions = tradeExecutionService.getRecentExecutionsForUser(
-                scopedUserId, statuses, pageable, orderScope, source);
+        if (exitedOn != null && (source == null || source.isBlank())) {
+            return ResponseEntity.badRequest().body(Map.of("message", "A source is required when filtering by exit date."));
+        }
+        Page<TriggeredTradeSetupEntity> executions = exitedOn == null
+                ? tradeExecutionService.getRecentExecutionsForUser(scopedUserId, statuses, pageable, orderScope, source)
+                : tradeExecutionService.getRecentExecutionsForUser(scopedUserId, statuses, pageable, orderScope, source, exitedOn);
         return ResponseEntity.ok(executions.map(trade -> enrichExecution(trade, scopedUserId)));
     }
 

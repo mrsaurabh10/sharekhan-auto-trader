@@ -25,10 +25,12 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static org.com.sharekhan.appng.AppNgMarket.EXCHANGE;
 import static org.com.sharekhan.appng.AppNgMarket.MARKET_ZONE;
@@ -56,7 +58,7 @@ public class AppNgTrading {
     @PersistenceContext private EntityManager entityManager;
 
     record Ticket(int optionId, double strike, String side, String expiry, Double cmp, boolean add, boolean ready, long revision) {}
-    record Snapshot(AppNgMarket.Price futuresPrice, List<Ticket> atm, List<Ticket> tickets, int simulatorAccounts) {}
+    record Snapshot(AppNgMarket.Price futuresPrice, List<Ticket> atm, List<Ticket> tickets, int simulatorAccounts, List<Ticket> positionTickets) {}
     public record Buy(UUID actionId, int futureId, int optionId, String side, int lots, boolean add, long revision) {}
     record Close(UUID actionId, int futureId, int optionId, long revision, Double limit, UUID limitId) {}
     public record Result(String message) {}
@@ -81,38 +83,48 @@ public class AppNgTrading {
         AppNgMarket.Price futuresPrice = market.price(futureId);
         List<TriggeredTradeSetupEntity> open = trades.findBySourceAndStatusIn(SOURCE, List.of(EXECUTED));
         open.stream().map(TriggeredTradeSetupEntity::getScripCode).distinct().forEach(market::watch);
-        int accountCount = targets().size();
-        List<Ticket> atm = atmTickets(chain, future, futuresPrice);
-        List<Ticket> tickets = List.of("CE", "PE").stream()
-                .map(side -> ticketForSide(side, futureId, chain, open, atm, accountCount > 0))
-                .filter(Objects::nonNull).toList();
-        return new Snapshot(futuresPrice, atm, tickets, accountCount);
+        var accounts = targets();
+        var accountIds = accounts.stream().map(BrokerCredentialsEntity::getId).collect(Collectors.toSet());
+        var heldByCode = open.stream()
+                .filter(leg -> Objects.equals(leg.getSpotScripCode(), futureId))
+                .collect(Collectors.groupingBy(TriggeredTradeSetupEntity::getScripCode));
+        var positionTickets = heldByCode.entrySet().stream().map(entry -> {
+            var held = entry.getValue();
+            var option = market.option(chain, entry.getKey());
+            return ticket(option, true, canAdd(held, accountIds)
+                    && NaturalGasContracts.expiry(option).isAfter(LocalDate.now(MARKET_ZONE)), revision(held));
+        }).toList();
+        var atm = atmTickets(chain, future, futuresPrice, heldByCode, accountIds);
+        // Older Android versions still expect the quick button to add to the held contract.
+        var tickets = List.of("CE", "PE").stream().map(side -> {
+            var held = positionTickets.stream().filter(t -> t.side().equals(side)).toList();
+            if (held.size() == 1) return held.getFirst();
+            return atm.stream().filter(t -> t.side().equals(side)).findFirst().orElse(null);
+        }).filter(Objects::nonNull).toList();
+        return new Snapshot(futuresPrice, atm, tickets, accounts.size(), positionTickets);
     }
 
-    private List<Ticket> atmTickets(List<ScriptMasterEntity> chain, ScriptMasterEntity future, AppNgMarket.Price price) {
+    private List<Ticket> atmTickets(List<ScriptMasterEntity> chain, ScriptMasterEntity future, AppNgMarket.Price price,
+                                    Map<Integer, List<TriggeredTradeSetupEntity>> heldByCode, Set<Long> accountIds) {
         if (price == null) return List.of();
         var expiry = AppNgMarket.optionExpiry(chain, future, LocalDate.now(MARKET_ZONE));
         if (expiry.isEmpty()) return List.of();
         try {
-            return List.of("CE", "PE").stream().map(side ->
-                    ticket(NaturalGasContracts.atm(chain, expiry.get(), side, price.amount()), false, price.fresh(), 0))
-                    .toList();
+            return List.of("CE", "PE").stream().map(side -> {
+                var option = NaturalGasContracts.atm(chain, expiry.get(), side, price.amount());
+                var held = heldByCode.getOrDefault(option.getScripCode(), List.of());
+                boolean add = !held.isEmpty();
+                boolean ready = price.fresh() && (add ? canAdd(held, accountIds) : !accountIds.isEmpty());
+                return ticket(option, add, ready, add ? revision(held) : 0);
+            }).toList();
         } catch (IllegalArgumentException invalidChain) {
             return List.of();
         }
     }
 
-    private Ticket ticketForSide(String side, int futureId, List<ScriptMasterEntity> chain,
-                                 List<TriggeredTradeSetupEntity> open, List<Ticket> atm, boolean hasAccount) {
-        var held = open.stream().filter(t -> Objects.equals(t.getSpotScripCode(), futureId) && side.equals(t.getOptionType())).toList();
-        if (held.isEmpty()) return atm.stream().filter(t -> side.equals(t.side()))
-                .map(t -> new Ticket(t.optionId(), t.strike(), t.side(), t.expiry(), t.cmp(), false, hasAccount && t.ready(), 0))
-                .findFirst().orElse(null);
-        var codes = held.stream().map(TriggeredTradeSetupEntity::getScripCode).distinct().toList();
-        if (codes.size() != 1) return null;
-        var option = market.option(chain, codes.getFirst());
-        return ticket(option, true, hasAccount && held.stream().noneMatch(t -> t.getAppNgLimitPrice() != null)
-                && NaturalGasContracts.expiry(option).isAfter(LocalDate.now(MARKET_ZONE)), revision(held));
+    private static boolean canAdd(List<TriggeredTradeSetupEntity> held, Set<Long> accountIds) {
+        return held.stream().noneMatch(leg -> leg.getAppNgLimitPrice() != null)
+                && held.stream().anyMatch(leg -> accountIds.contains(leg.getBrokerCredentialsId()));
     }
 
     private Ticket ticket(ScriptMasterEntity option, boolean add, boolean ready, long revision) {
@@ -125,10 +137,15 @@ public class AppNgTrading {
 
     @Transactional
     public Result buy(Buy order) {
+        return buy(order, false);
+    }
+
+    @Transactional
+    public Result buy(Buy order, boolean currentAtm) {
         if (order.lots() < 1 || order.lots() > 3 || !("CE".equals(order.side()) || "PE".equals(order.side()))) {
             throw new ResponseStatusException(BAD_REQUEST, "Choose CE or PE and 1 to 3 lots");
         }
-        return mutate(order.actionId(), order.futureId(), order.toString(), () -> {
+        return mutate(order.actionId(), order.futureId(), order.toString() + (currentAtm ? ":ATM" : ""), () -> {
             var chain = market.chain();
             var future = market.future(chain, order.futureId());
             var option = market.option(chain, order.optionId());
@@ -137,17 +154,18 @@ public class AppNgTrading {
                 throw conflict("Option expiry changed. Refresh and try again.");
 
             var held = openForFuture(order.futureId()).stream()
-                    .filter(leg -> order.side().equals(leg.getOptionType())).toList();
+                    .filter(leg -> leg.getScripCode() == order.optionId()).toList();
             if (order.add() != !held.isEmpty()) throw conflict("Position changed. Review the updated ticket.");
             List<BrokerCredentialsEntity> accounts = targets();
             if (order.add()) {
                 if (revision(held) != order.revision()) throw conflict("Position changed. Review the updated lots.");
-                if (held.stream().anyMatch(leg -> leg.getScripCode() != order.optionId() || leg.getAppNgLimitPrice() != null))
+                if (held.stream().anyMatch(leg -> leg.getAppNgLimitPrice() != null))
                     throw conflict("Held contract changed or already has a working exit.");
                 Set<Long> owners = new HashSet<>();
                 held.forEach(leg -> owners.add(leg.getBrokerCredentialsId()));
                 accounts = accounts.stream().filter(account -> owners.contains(account.getId())).toList();
-            } else {
+            }
+            if (currentAtm || !order.add()) {
                 AppNgMarket.Price futurePrice = market.price(order.futureId());
                 if (futurePrice == null || !futurePrice.fresh()) throw conflict("Waiting for a fresh futures quote.");
                 int atmCode;

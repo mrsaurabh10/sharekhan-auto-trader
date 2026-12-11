@@ -47,11 +47,19 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService orders = Executors.newSingleThreadExecutor();
     private final ExecutorService quotes = Executors.newSingleThreadExecutor();
+    private final ExecutorService history = Executors.newSingleThreadExecutor();
     private final ExecutorService charts = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final NumberFormat currency = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"));
     private TradingApi api;
     private SavedSignIn savedSignIn;
+    private ClosedPositions closedStore;
+    private String historyAccount = "";
+    private java.time.LocalDate historyDay;
+    private long nextHistoryRefresh;
+    private boolean historyLoading;
+    private boolean historySynced;
+    private JSONArray closedRows = new JSONArray();
     private JSONArray contracts = new JSONArray();
     private int futureId;
     private int minutes = 5;
@@ -69,6 +77,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout content;
     private LinearLayout positions;
+    private LinearLayout closedPositions;
     private TextView futurePrice;
     private TextView priceStatus;
     private TextView atm;
@@ -90,6 +99,7 @@ public final class MainActivity extends Activity {
         public void run() {
             if (!polling) return;
             refresh();
+            refreshHistory();
             if (SystemClock.elapsedRealtime() - chartUpdatedAt > 25_000) refreshChart();
             handler.postDelayed(this, 1500);
         }
@@ -105,6 +115,8 @@ public final class MainActivity extends Activity {
         currency.setMinimumFractionDigits(2);
         currency.setMaximumFractionDigits(2);
         savedSignIn = new SavedSignIn(this);
+        closedStore = new ClosedPositions(this);
+        historyAccount = getPreferences(MODE_PRIVATE).getString("username", "");
         String token = savedSignIn.load();
         if (token == null) showLogin("");
         else restoreSignIn(token);
@@ -128,6 +140,8 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         charts.shutdownNow();
+        history.execute(closedStore::close);
+        history.shutdown();
         quotes.shutdownNow();
         orders.shutdown();
         super.onDestroy();
@@ -205,6 +219,7 @@ public final class MainActivity extends Activity {
                         if (isDestroyed()) return;
                         prefs.edit().remove("server").putString("username", user).apply();
                         password.setText("");
+                        historyAccount = user;
                         api = client;
                         contracts = available;
                         showPicker();
@@ -354,6 +369,19 @@ public final class MainActivity extends Activity {
         positions = column();
         portfolio.addView(positions, spaced(-1, 7));
 
+        var closed = section();
+        var closedTitle = text("Today’s closed positions", 17, INK);
+        bold(closedTitle);
+        closed.addView(closedTitle);
+        closedPositions = column();
+        closed.addView(closedPositions, spaced(-1, 7));
+        nextHistoryRefresh = 0;
+        historyDay = null;
+        closedRows = new JSONArray();
+        historySynced = false;
+        renderClosed();
+        refreshHistory();
+
         render();
         refresh();
         refreshChart();
@@ -455,15 +483,18 @@ public final class MainActivity extends Activity {
         } else {
             atm.setText(R.string.waiting_atm);
         }
-        JSONArray tickets = array(snapshot, "tickets");
-        setTicket(ce, side(tickets, "CE"), "CE");
-        setTicket(pe, side(tickets, "PE"), "PE");
+        JSONArray heldTickets = array(snapshot, "positionTickets");
+        boolean supportsPositionActions = snapshot != null && snapshot.has("positionTickets");
+        setTicket(ce, supportsPositionActions ? atmCe : null, "CE");
+        setTicket(pe, supportsPositionActions ? atmPe : null, "PE");
         String displayedMessage = message;
         if (submitting) displayedMessage = "Submitting to Simulator…";
         if (displayedMessage.isEmpty() && snapshot != null && snapshot.optInt("simulatorAccounts") == 0) {
             displayedMessage = "No eligible Simulator account has app_ng enabled.";
         }
-        if (displayedMessage.isEmpty() && pending == null) displayedMessage = "Add uses your held strike. New buys use current ATM.";
+        if (displayedMessage.isEmpty() && snapshot != null && !supportsPositionActions) {
+            displayedMessage = "Waiting for the updated trading server.";
+        }
         orderStatus.setText(displayedMessage);
         orderStatus.setTextColor(messageIsError && !submitting ? RED : MUTED);
         retry.setVisibility(pending != null && !submitting ? View.VISIBLE : View.GONE);
@@ -477,17 +508,27 @@ public final class MainActivity extends Activity {
                 + (snapshot.optBoolean("pnlFresh") ? "" : " · stale quotes"));
         Double total = number(snapshot, "runningPnl");
         setPnl(runningPnl, total);
-        if (positions.getTag() instanceof String prior && prior.equals(open.toString() + "|" + canSubmit())) return;
-        positions.setTag(open.toString() + "|" + canSubmit());
+        String positionState = open.toString() + "|" + heldTickets + "|" + canSubmit();
+        if (positionState.equals(positions.getTag())) return;
+        positions.setTag(positionState);
         positions.removeAllViews();
         for (int i = 0; i < open.length(); i++) {
             var position = open.optJSONObject(i);
-            if (position != null) addPosition(position);
+            if (position == null) continue;
+            JSONObject ticket = null;
+            for (int j = 0; j < heldTickets.length(); j++) {
+                var candidate = heldTickets.optJSONObject(j);
+                if (candidate != null && candidate.optInt("optionId") == position.optInt("optionId")) {
+                    ticket = candidate;
+                    break;
+                }
+            }
+            addPosition(position, ticket);
         }
     }
 
     private void setTicket(Button button, JSONObject ticket, String side) {
-        String label = ticket != null && ticket.optBoolean("add") ? "Add to " + side : "Buy ATM " + side;
+        String label = "Buy ATM " + side;
         if (ticket != null) {
             Double value = number(ticket, "cmp");
             label += "\n" + strike(ticket) + " " + side + " · " + ticket.optString("expiry")
@@ -495,22 +536,24 @@ public final class MainActivity extends Activity {
         }
         button.setText(label);
         button.setEnabled(canSubmit() && ticket != null && ticket.optBoolean("ready"));
-        button.setOnClickListener(view -> {
-            if (ticket == null) return;
-            JSONObject body = object();
-            put(body, "futureId", futureId);
-            put(body, "optionId", ticket.optInt("optionId"));
-            put(body, "side", side);
-            put(body, "strike", ticket.optDouble("strike"));
-            put(body, "expiry", ticket.optString("expiry"));
-            put(body, "lots", lots.getSelectedItemPosition() + 1);
-            put(body, "add", ticket.optBoolean("add"));
-            put(body, "revision", ticket.optLong("revision"));
-            startAction("buy", body);
-        });
+        button.setOnClickListener(view -> buyTicket(ticket, true));
     }
 
-    private void addPosition(JSONObject position) {
+    private void buyTicket(JSONObject ticket, boolean currentAtm) {
+        if (ticket == null || !ticket.optBoolean("ready")) return;
+        JSONObject body = object();
+        put(body, "futureId", futureId);
+        put(body, "optionId", ticket.optInt("optionId"));
+        put(body, "side", ticket.optString("side"));
+        put(body, "strike", ticket.optDouble("strike"));
+        put(body, "expiry", ticket.optString("expiry"));
+        put(body, "lots", lots.getSelectedItemPosition() + 1);
+        put(body, "currentAtm", currentAtm);
+        put(body, "revision", ticket.optLong("revision"));
+        startAction("buy", body);
+    }
+
+    private void addPosition(JSONObject position, JSONObject addTicket) {
         var card = column();
         card.setPadding(dp(10), dp(8), dp(8), dp(8));
         card.setBackground(background(SURFACE, LINE));
@@ -533,13 +576,89 @@ public final class MainActivity extends Activity {
         values.addView(pnl);
         Double limit = number(position, "workingLimit");
         var action = button(limit == null ? "Close" : "Cancel limit", false);
-        item.addView(action);
+        var actions = row();
+        card.addView(actions, spaced(-1, 4));
+        var add = button("Add Lots", true);
+        add.setContentDescription("Add Lots · " + positionName(position));
+        add.setEnabled(canSubmit() && limit == null && addTicket != null && addTicket.optBoolean("ready")
+                && addTicket.optLong("revision") == position.optLong("revision"));
+        add.setOnClickListener(view -> buyTicket(addTicket, false));
+        actions.addView(add, new LinearLayout.LayoutParams(0, -2, 1));
+        var closeParams = new LinearLayout.LayoutParams(0, -2, 1);
+        closeParams.setMarginStart(dp(8));
+        actions.addView(action, closeParams);
         action.setEnabled(canSubmit());
         if (limit != null) {
             card.addView(text("Sell limit working · " + money(limit), 13, BLUE));
             action.setOnClickListener(view -> startAction("cancel-limit", closeBody(position)));
         } else {
             action.setOnClickListener(view -> showClose(position));
+        }
+    }
+
+    private void refreshHistory() {
+        if (api == null || futureId == 0 || historyAccount.isEmpty() || historyLoading || submitting) return;
+        var day = ClosedPositions.today();
+        if (day.equals(historyDay) && SystemClock.elapsedRealtime() < nextHistoryRefresh) return;
+        if (!day.equals(historyDay)) {
+            historyDay = day;
+            closedRows = new JSONArray();
+            historySynced = false;
+            renderClosed();
+        }
+        historyLoading = true;
+        nextHistoryRefresh = SystemClock.elapsedRealtime() + 15_000;
+        int requestGeneration = generation;
+        var client = api;
+        String account = historyAccount;
+        history.execute(() -> {
+            try {
+                showHistory(requestGeneration, day, closedStore.load(account, day), false);
+                closedStore.save(account, day, client.closedExecutions(day));
+                showHistory(requestGeneration, day, closedStore.load(account, day), true);
+            } catch (Exception failure) {
+                android.util.Log.w("ClosedPositions", "Could not sync closed positions", failure);
+            } finally {
+                runOnUiThread(() -> historyLoading = false);
+            }
+        });
+    }
+
+    private void showHistory(int requestGeneration, java.time.LocalDate day, JSONArray rows, boolean synced) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || requestGeneration != generation || !day.equals(historyDay)) return;
+            closedRows = rows;
+            historySynced |= synced;
+            renderClosed();
+        });
+    }
+
+    private void renderClosed() {
+        String state = closedRows.toString() + "|" + historySynced;
+        if (state.equals(closedPositions.getTag())) return;
+        closedPositions.setTag(state);
+        closedPositions.removeAllViews();
+        if (closedRows.length() == 0) {
+            closedPositions.addView(text(historySynced ? "No positions closed today" : "Waiting for closed positions", 13, MUTED));
+        }
+        for (int i = 0; i < closedRows.length(); i++) {
+            var position = closedRows.optJSONObject(i);
+            if (position == null) continue;
+            var card = column();
+            card.setPadding(dp(10), dp(8), dp(10), dp(8));
+            card.setBackground(background(SURFACE, LINE));
+            closedPositions.addView(card, spaced(-1, 7));
+            var title = row();
+            card.addView(title);
+            var name = text(positionName(position), 14, INK);
+            bold(name);
+            title.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            var pnl = text("", 14, INK);
+            bold(pnl);
+            setPnl(pnl, number(position, "pnl"));
+            title.addView(pnl);
+            card.addView(text(lotText(position.optInt("lots")) + " closed · Avg entry " + money(position.optDouble("entry"))
+                    + " · Avg exit " + money(position.optDouble("exit")), 12, MUTED));
         }
     }
 
@@ -628,6 +747,7 @@ public final class MainActivity extends Activity {
         snapshot = null;
         messageIsError = failed;
         message = result;
+        if (!failed) nextHistoryRefresh = 0;
         render();
         refresh();
     }

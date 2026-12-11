@@ -6546,6 +6546,11 @@ public class TradeExecutionService {
                                                                         Pageable pageable,
                                                                         String scope,
                                                                         String source) {
+        return getRecentExecutionsForUser(userId, statusList, pageable, scope, source, null);
+    }
+
+    public Page<TriggeredTradeSetupEntity> getRecentExecutionsForUser(Long userId, List<String> statusList,
+            Pageable pageable, String scope, String source, java.time.LocalDate exitedOn) {
         if (source == null || source.isBlank()) {
             return getRecentExecutionsForUser(userId, statusList, pageable, scope);
         }
@@ -6578,6 +6583,9 @@ public class TradeExecutionService {
                 normalizedScope,
                 source.trim(),
                 statusNames,
+                exitedOn != null,
+                (exitedOn == null ? java.time.LocalDate.EPOCH : exitedOn).atStartOfDay(),
+                (exitedOn == null ? java.time.LocalDate.EPOCH : exitedOn.plusDays(1)).atStartOfDay(),
                 unsortedPageable(pageable));
     }
 

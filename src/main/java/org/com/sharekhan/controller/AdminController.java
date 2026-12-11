@@ -152,15 +152,17 @@ public class AdminController {
     public ResponseEntity<?> triggerForAllUsers(@RequestBody TriggerRequest request,
                                                 @RequestParam(required = false) UUID actionId,
                                                 @RequestParam(required = false) Integer optionId,
-                                                @RequestParam(defaultValue = "0") long revision) {
+                                                @RequestParam(defaultValue = "0") long revision,
+                                                @RequestParam(defaultValue = "false") boolean currentAtm) {
         if (AppNgTrading.owns(request.getSource())) {
             if (appNg == null || actionId == null || optionId == null || request.getSpotScripCode() == null
                     || request.getQuantity() == null) {
                 return ResponseEntity.badRequest().body(Map.of("message", "The app_ng order is missing its exact contract or action ID."));
             }
             try {
-                return ResponseEntity.ok(appNg.buy(new AppNgTrading.Buy(actionId, request.getSpotScripCode(),
-                        optionId, request.getOptionType(), request.getQuantity(), revision > 0, revision)));
+                var order = new AppNgTrading.Buy(actionId, request.getSpotScripCode(),
+                        optionId, request.getOptionType(), request.getQuantity(), revision > 0, revision);
+                return ResponseEntity.ok(currentAtm ? appNg.buy(order, true) : appNg.buy(order));
             } catch (ResponseStatusException rejected) {
                 return ResponseEntity.status(rejected.getStatusCode()).body(Map.of("message", rejected.getReason()));
             }

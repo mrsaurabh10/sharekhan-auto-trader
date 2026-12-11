@@ -165,6 +165,37 @@ class AppNgTradingTest {
     }
 
     @Test
+    void currentAtmAndPositionAddActOnExactContractsAndClosedHistoryUsesExitDate() {
+        trading.buy(buy(CALL_290, false, 0), true);
+        var current = trading.snapshot(FUTURE).atm().getFirst();
+        assertThat(current.add()).isTrue();
+        trading.buy(buy(CALL_290, true, current.revision()), true);
+
+        tick(FUTURE, 298.2, 298.15, 298.25);
+        long heldRevision = trading.snapshot(FUTURE).positionTickets().getFirst().revision();
+        assertThatThrownBy(() -> trading.buy(buy(CALL_290, true, heldRevision), true))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("ATM moved");
+        trading.buy(buy(CALL_290, true, heldRevision));
+        trading.buy(buy(CALL_300, false, 0), true);
+
+        assertThat(trading.snapshot(FUTURE).positionTickets())
+                .extracting(AppNgTrading.Ticket::optionId).containsExactlyInAnyOrder(CALL_290, CALL_300);
+        long closeRevision = open().stream().filter(leg -> leg.getScripCode() == CALL_290)
+                .mapToLong(TriggeredTradeSetupEntity::getId).max().orElseThrow();
+        trading.squareOff(closeRevision, UUID.randomUUID(), null, null, false);
+        assertThat(onlyPosition().getScripCode()).isEqualTo(CALL_300);
+
+        var page = org.springframework.data.domain.PageRequest.of(0, 2);
+        List<String> closed = List.of("EXITED_SUCCESS");
+        var today = LocalDate.now();
+        var exits = engine.getRecentExecutionsForUser(null, closed, page, "simulator", "app_ng", today);
+        assertThat(exits.getTotalElements()).isEqualTo(3);
+        assertThat(exits.getContent()).hasSize(2).allMatch(leg -> leg.getScripCode() == CALL_290);
+        assertThat(engine.getRecentExecutionsForUser(null, closed, page, "simulator", "app_ng", today.minusDays(1)))
+                .isEmpty();
+    }
+
+    @Test
     void limitSurvivesAReadAndFillsOnlyWhenExecutableBidReachesTheLimit() {
         trading.buy(buy(CALL_290, false, 0));
         long held = onlyPosition().getId();

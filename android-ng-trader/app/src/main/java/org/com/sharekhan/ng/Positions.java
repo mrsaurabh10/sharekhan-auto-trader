@@ -116,7 +116,7 @@ final class Positions {
 
         JSONObject json(Instant now) throws JSONException {
             BigDecimal pnl = pnl();
-            return new JSONObject().put("revision", revision)
+            return new JSONObject().put("revision", revision).put("optionId", contract.getInt("scripCode"))
                     .put("strike", contract.getDouble("strikePrice")).put("side", contract.getString("optionType"))
                     .put("expiry", contract.getString("expiry")).put("lots", lots)
                     .put("average", costKnown ? cost.divide(BigDecimal.valueOf(units), 8, RoundingMode.HALF_UP) : JSONObject.NULL)

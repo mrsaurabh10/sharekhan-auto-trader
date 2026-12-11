@@ -278,6 +278,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                     LEFT JOIN broker_credentials b ON b.id = t.broker_credentials_id
                     WHERE LOWER(TRIM(COALESCE(t.source, ''))) = LOWER(TRIM(:source))
                       AND t.status IN (:statuses)
+                      AND (:filterExit = false OR (t.exited_at >= :exitStart AND t.exited_at < :exitEnd))
                       AND (
                             (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
                          OR (:scope = 'user' AND t.app_user_id = :appUserId)
@@ -285,7 +286,8 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                          OR (:scope = 'own' AND t.app_user_id = :appUserId
                              AND (b.broker_name IS NULL OR LOWER(b.broker_name) <> LOWER(:simulatorBrokerName)))
                       )
-                    ORDER BY CASE WHEN t.entry_at IS NULL THEN 1 ELSE 0 END, t.entry_at DESC, t.id DESC
+                    ORDER BY CASE WHEN :filterExit THEN t.exited_at END DESC,
+                             CASE WHEN t.entry_at IS NULL THEN 1 ELSE 0 END, t.entry_at DESC, t.id DESC
                     """,
             countQuery = """
                     SELECT COUNT(*)
@@ -293,6 +295,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                     LEFT JOIN broker_credentials b ON b.id = t.broker_credentials_id
                     WHERE LOWER(TRIM(COALESCE(t.source, ''))) = LOWER(TRIM(:source))
                       AND t.status IN (:statuses)
+                      AND (:filterExit = false OR (t.exited_at >= :exitStart AND t.exited_at < :exitEnd))
                       AND (
                             (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
                          OR (:scope = 'user' AND t.app_user_id = :appUserId)
@@ -308,6 +311,9 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
             @Param("scope") String scope,
             @Param("source") String source,
             @Param("statuses") List<String> statuses,
+            @Param("filterExit") boolean filterExit,
+            @Param("exitStart") LocalDateTime exitStart,
+            @Param("exitEnd") LocalDateTime exitEnd,
             Pageable pageable);
 
     @Query(

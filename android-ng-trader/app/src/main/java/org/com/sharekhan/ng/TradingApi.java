@@ -77,16 +77,24 @@ final class TradingApi {
 
     JSONObject screen(int futureId) throws IOException, JSONException {
         var market = new JSONObject(request("GET", API + "/screen/" + futureId, null, null, false));
+        return Positions.populate(market, executions("EXECUTED", ""));
+    }
+
+    JSONArray closedExecutions(java.time.LocalDate day) throws IOException, JSONException {
+        return executions("EXITED_SUCCESS", "&exitedOn=" + day);
+    }
+
+    private JSONArray executions(String status, String filter) throws IOException, JSONException {
         JSONArray executions = new JSONArray();
         int pages = 1;
         for (int page = 0; page < pages; page++) {
             var result = new JSONObject(request("GET", "/api/orders/executed?scope=simulator&source=" + SOURCE
-                    + "&status=EXECUTED&size=100&page=" + page, null, null, false));
+                    + "&status=" + status + filter + "&size=100&page=" + page, null, null, false));
             var rows = result.getJSONArray("content");
             for (int i = 0; i < rows.length(); i++) executions.put(rows.getJSONObject(i));
             pages = result.getInt("totalPages");
         }
-        return Positions.populate(market, executions);
+        return executions;
     }
 
     JSONArray chart(int futureId, int minutes) throws IOException, JSONException {
@@ -109,7 +117,7 @@ final class TradingApi {
                     .put("optionType", order.getString("side")).put("strikePrice", order.getDouble("strike"))
                     .put("expiry", order.getString("expiry"));
             String path = "/admin/trigger-all?actionId=" + actionId + "&optionId=" + order.getInt("optionId")
-                    + "&revision=" + revision;
+                    + "&revision=" + revision + "&currentAtm=" + order.optBoolean("currentAtm");
             return new JSONObject(request("POST", path, trigger.toString(), "application/json", true)).getString("message");
         }
         String path = "/api/trades/square-off/" + revision + "?actionId=" + actionId;
