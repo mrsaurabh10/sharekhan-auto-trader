@@ -7,6 +7,9 @@ import org.com.sharekhan.repository.TriggeredTradeSetupRepository;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+import java.util.Objects;
+
 import static org.com.sharekhan.enums.TriggeredTradeStatus.EXECUTED;
 
 @Component
@@ -15,11 +18,14 @@ import static org.com.sharekhan.enums.TriggeredTradeStatus.EXECUTED;
 class AppNgLimitMonitor {
     private final TriggeredTradeSetupRepository trades;
     private final AppNgTrading trading;
+    private final AppNgMarket market;
 
     @Scheduled(fixedDelayString = "${app.app-ng.limit-monitor-ms:1500}")
     void poll() {
-        trades.findBySourceAndStatusAndAppNgLimitPriceIsNotNull(AppNgTrading.SOURCE, EXECUTED).stream()
-                .map(TriggeredTradeSetupEntity::getSpotScripCode).filter(java.util.Objects::nonNull).distinct()
+        var open = trades.findBySourceAndStatusIn(AppNgTrading.SOURCE, List.of(EXECUTED));
+        open.stream().map(TriggeredTradeSetupEntity::getScripCode).filter(Objects::nonNull).distinct().forEach(market::watch);
+        open.stream().filter(leg -> leg.getAppNgLimitPrice() != null)
+                .map(TriggeredTradeSetupEntity::getSpotScripCode).filter(Objects::nonNull).distinct()
                 .forEach(id -> {
                     try {
                         trading.checkLimits(id);

@@ -1,6 +1,7 @@
 package org.com.sharekhan.appng;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.com.sharekhan.cache.QuoteCacheService;
 import org.com.sharekhan.cache.QuoteCacheService.QuoteSnapshot;
 import org.com.sharekhan.entity.ScriptMasterEntity;
@@ -20,16 +21,19 @@ import java.time.ZoneId;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 class AppNgMarket {
     static final String SYMBOL = "NATURALGAS";
     static final String EXCHANGE = "MX";
@@ -41,6 +45,7 @@ class AppNgMarket {
     private final WebSocketSubscriptionService subscriptions;
 
     private final Map<Integer, Instant> watched = new LinkedHashMap<>();
+    private final Set<Integer> readyBooks = new HashSet<>();
 
     record Price(double amount, boolean fresh) {}
     record Candle(String time, double open, double high, double low, double close) {}
@@ -88,7 +93,28 @@ class AppNgMarket {
     }
 
     synchronized void watch(int code) {
-        if (subscriptions.retainFullFeed("app-ng:" + code, EXCHANGE + code)) watched.put(code, Instant.now());
+        String owner = "app-ng:" + code;
+        String key = EXCHANGE + code;
+        boolean ltp = subscriptions.retainLtpFeed(owner, key);
+        boolean full = subscriptions.retainFullFeed(owner, key);
+        if (ltp || full) watched.put(code, Instant.now());
+        var currentBook = book(code);
+        if (currentBook.isEmpty()) {
+            readyBooks.remove(code);
+            if (full) subscriptions.refreshFullFeed(owner, key);
+        } else if (readyBooks.add(code)) {
+            log.info("APP_NG_BOOK_READY | scripCode={} | observedAt={}", code, currentBook.get().getLastBookAt());
+        }
+    }
+
+    synchronized void watchFuture(int code) {
+        String owner = "app-ng:" + code;
+        String key = EXCHANGE + code;
+        if (subscriptions.retainFullFeed(owner, key)) {
+            watched.put(code, Instant.now());
+            Price current = price(code);
+            if (current == null || !current.fresh()) subscriptions.refreshFullFeed(owner, key);
+        }
     }
 
     @Scheduled(fixedDelay = 60_000)
@@ -96,7 +122,10 @@ class AppNgMarket {
         Instant idle = Instant.now().minusSeconds(120);
         watched.entrySet().removeIf(feed -> {
             if (!feed.getValue().isBefore(idle)) return false;
-            subscriptions.releaseFullFeed("app-ng:" + feed.getKey());
+            String owner = "app-ng:" + feed.getKey();
+            subscriptions.releaseFullFeed(owner);
+            subscriptions.releaseLtpFeed(owner);
+            readyBooks.remove(feed.getKey());
             return true;
         });
     }

@@ -6,6 +6,8 @@ public interface WebSocketSubscriptionService {
     /** Named live demand; repeated retention is idempotent and survives a reconnect. */
     default boolean retainLtpFeed(String owner,String key){return false;}
     default void releaseLtpFeed(String owner) { }
+    /** Checks demand by owner namespace and exchange without counting unrelated routes. */
+    default boolean hasOwnedFeedDemand(String ownerPrefix, String exchange) { return false; }
     /** Restores named LTP and full-book routes on the new connection. */
     default void restoreOwnedLtpFeeds() { }
     default java.util.Map<String,Object> ltpFeedStatus(String key){return java.util.Map.of();}

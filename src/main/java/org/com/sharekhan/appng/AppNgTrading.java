@@ -77,7 +77,7 @@ public class AppNgTrading {
     Snapshot snapshot(int futureId) {
         var chain = market.chain();
         var future = market.future(chain, futureId);
-        market.watch(futureId);
+        market.watchFuture(futureId);
         AppNgMarket.Price futuresPrice = market.price(futureId);
         List<TriggeredTradeSetupEntity> open = trades.findBySourceAndStatusIn(SOURCE, List.of(EXECUTED));
         open.stream().map(TriggeredTradeSetupEntity::getScripCode).distinct().forEach(market::watch);

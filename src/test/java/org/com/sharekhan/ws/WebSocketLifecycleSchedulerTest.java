@@ -24,4 +24,37 @@ class WebSocketLifecycleSchedulerTest {
         new WebSocketLifecycleScheduler(ws,subs).manage(LocalDateTime.of(2026,10,26,9,0));verify(ws,never()).connect();
         new WebSocketLifecycleScheduler(ws,subs).manage(LocalDateTime.of(2026,10,26,9,10));verify(ws).connect();
     }
+
+    @Test void winterAppDemandReopensTheFeedAfterThePreviousCutoffAndClosesAfterMcx() {
+        var ws = mock(WebSocketClientService.class);
+        var scheduler = new WebSocketLifecycleScheduler(ws, mock(StrategySubscriptionRepository.class));
+        var feeds = mock(WebSocketSubscriptionService.class);
+        when(feeds.hasOwnedFeedDemand("app-ng:", "MX")).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(scheduler, "feedDemand", feeds);
+
+        scheduler.manage(LocalDateTime.of(2026, 12, 11, 23, 31));
+        verify(ws).connect();
+
+        when(ws.isConnected()).thenReturn(true);
+        scheduler.manage(LocalDateTime.of(2026, 12, 11, 23, 55));
+        verify(ws, never()).close();
+        scheduler.manage(LocalDateTime.of(2026, 12, 11, 23, 55, 1));
+        verify(ws).close();
+    }
+
+    @Test void lateWindowRequiresAppMcxDemandAndUsStandardTimeOnWeekdays() {
+        var ws = mock(WebSocketClientService.class);
+        when(ws.isConnected()).thenReturn(true);
+        var scheduler = new WebSocketLifecycleScheduler(ws, mock(StrategySubscriptionRepository.class));
+        var feeds = mock(WebSocketSubscriptionService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(scheduler, "feedDemand", feeds);
+
+        scheduler.manage(LocalDateTime.of(2026, 12, 11, 23, 31));
+        when(feeds.hasOwnedFeedDemand("app-ng:", "MX")).thenReturn(true);
+        scheduler.manage(LocalDateTime.of(2026, 7, 17, 23, 31));
+        scheduler.manage(LocalDateTime.of(2026, 12, 12, 23, 31));
+
+        verify(ws, times(3)).close();
+        verify(ws, never()).connect();
+    }
 }

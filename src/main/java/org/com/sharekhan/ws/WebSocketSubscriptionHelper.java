@@ -37,6 +37,12 @@ public class WebSocketSubscriptionHelper implements WebSocketSubscriptionService
     @Override public synchronized void releaseLtpFeed(String owner) {
         String key=liveLtpOwners.remove(owner);if(key!=null)releaseUnusedLtp(key);
     }
+    @Override
+    public boolean hasOwnedFeedDemand(String ownerPrefix, String exchange) {
+        return java.util.stream.Stream.concat(liveLtpOwners.entrySet().stream(), liveFullOwners.entrySet().stream())
+                .anyMatch(entry -> entry.getKey().startsWith(ownerPrefix) && entry.getValue().startsWith(exchange));
+    }
+
     private void releaseUnusedLtp(String key) {
         if(!liveLtpOwners.containsValue(key)&&!refCounts.containsKey(refKey("ltp",key)))sendUnsubscribe("ltp",key);
     }

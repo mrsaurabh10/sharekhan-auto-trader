@@ -25,3 +25,6 @@ The source path is restricted to Simulator credentials in this build. The existi
 | Close or cancel a working exit | `POST /api/trades/square-off/{id}` with the action ID and optional price or limit cancellation |
 
 The backend keeps exact-contract validation, persistent retry IDs, grouped exits, the resting Simulator limit monitor, and the linked live futures chart and option ticket quotes. The app groups fills and sums the marked P&L returned by the existing order API. An intentional add has a new action ID and the latest position revision. Transport retries use the original action ID.
+
+
+The app subscribes to LTP and bid/ask for the exact contract. Open positions retain feed demand while the app is in the background. During the late MCX winter session, that demand keeps the connection open until 23:55 IST. Stale books are re-requested at the feed service’s bounded rate. Add and close continue to require a fresh quote on the appropriate side of the book.
