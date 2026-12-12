@@ -13,8 +13,12 @@ public class WebSocketConfig implements WebSocketConfigurer {
     @Autowired
     private LtpWebSocketHandler ltpWebSocketHandler;
 
+    @Autowired
+    private org.com.sharekhan.appng.AppNgStream appNgStream;
+
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(ltpWebSocketHandler, "/ws/ltp").setAllowedOrigins("*");
+        registry.addHandler(appNgStream, "/api/trades/app-ng/stream");
     }
 }

@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.view.View;
 
 import org.json.JSONArray;
@@ -15,11 +16,16 @@ import java.util.List;
 import java.util.Locale;
 
 final class FuturesChart extends View {
+    static final int EMA_9_COLOR = 0xff89510b;
+    static final int EMA_20_COLOR = 0xff7642a1;
+
     private record Candle(double open, double high, double low, double close, String time) {}
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final DashPathEffect priceLine;
     private List<Candle> candles = java.util.Collections.emptyList();
+    private double[] ema9 = new double[0];
+    private double[] ema20 = new double[0];
     private Double mark;
     private String placeholder = "Loading futures chart…";
 
@@ -27,7 +33,7 @@ final class FuturesChart extends View {
         super(context);
         float dash = 3 * getResources().getDisplayMetrics().density;
         priceLine = new DashPathEffect(new float[]{dash, dash}, 0);
-        setContentDescription("Natural Gas futures candlestick chart");
+        setContentDescription("Natural Gas futures candlestick chart with EMA 9 and EMA 20");
     }
 
     void mark(Double price) {
@@ -38,6 +44,8 @@ final class FuturesChart extends View {
 
     void clear(String message) {
         candles = java.util.Collections.emptyList();
+        ema9 = new double[0];
+        ema20 = new double[0];
         placeholder = message;
         invalidate();
     }
@@ -57,6 +65,8 @@ final class FuturesChart extends View {
             }
         }
         candles = result;
+        ema9 = ema(result, 9);
+        ema20 = ema(result, 20);
         placeholder = "No candles available for this contract.";
         invalidate();
     }
@@ -72,12 +82,23 @@ final class FuturesChart extends View {
             canvas.drawText(placeholder, 8 * density, getHeight() * .55f, paint);
             return;
         }
-        List<Candle> visible = candles.subList(Math.max(0, candles.size() - 50), candles.size());
+        int firstVisible = Math.max(0, candles.size() - 50);
+        List<Candle> visible = candles.subList(firstVisible, candles.size());
         double low = visible.stream().mapToDouble(Candle::low).min().orElse(0);
         double high = visible.stream().mapToDouble(Candle::high).max().orElse(1);
         if (mark != null && Double.isFinite(mark)) {
             low = Math.min(low, mark);
             high = Math.max(high, mark);
+        }
+        for (int i = firstVisible; i < candles.size(); i++) {
+            if (Double.isFinite(ema9[i])) {
+                low = Math.min(low, ema9[i]);
+                high = Math.max(high, ema9[i]);
+            }
+            if (Double.isFinite(ema20[i])) {
+                low = Math.min(low, ema20[i]);
+                high = Math.max(high, ema20[i]);
+            }
         }
         double pad = Math.max(.05, (high - low) * .07);
         double bottomPrice = low - pad;
@@ -116,11 +137,55 @@ final class FuturesChart extends View {
             float bodyTop = Math.min(openY, closeY);
             canvas.drawRect(x - half, bodyTop, x + half, Math.max(bodyTop + density, Math.max(openY, closeY)), paint);
         }
+        drawEma(canvas, ema20, firstVisible, EMA_20_COLOR, left, stepX, bottomPrice, range, top, bottom);
+        drawEma(canvas, ema9, firstVisible, EMA_9_COLOR, left, stepX, bottomPrice, range, top, bottom);
         paint.setColor(Color.rgb(79, 97, 120));
         canvas.drawText(visible.get(0).time(), left, getHeight() - 5 * density, paint);
         if (visible.size() > 1) {
             String end = visible.get(visible.size() - 1).time();
             canvas.drawText(end, right - paint.measureText(end), getHeight() - 5 * density, paint);
+        }
+    }
+
+    private static double[] ema(List<Candle> candles, int period) {
+        double[] values = new double[candles.size()];
+        java.util.Arrays.fill(values, Double.NaN);
+        if (candles.size() < period) return values;
+        double total = 0;
+        for (int i = 0; i < period; i++) total += candles.get(i).close();
+        values[period - 1] = total / period;
+        double weight = 2.0 / (period + 1);
+        for (int i = period; i < candles.size(); i++) {
+            double previous = values[i - 1];
+            values[i] = previous + weight * (candles.get(i).close() - previous);
+        }
+        return values;
+    }
+
+    private void drawEma(Canvas canvas, double[] values, int firstVisible, int color, float left, float stepX,
+                         double bottomPrice, double range, float top, float bottom) {
+        Path path = new Path();
+        int points = 0;
+        float x = 0;
+        float pointY = 0;
+        for (int i = firstVisible; i < values.length; i++) {
+            if (!Double.isFinite(values[i])) continue;
+            x = left + (i - firstVisible + .5f) * stepX;
+            pointY = y(values[i], bottomPrice, range, top, bottom);
+            if (points++ == 0) path.moveTo(x, pointY);
+            else path.lineTo(x, pointY);
+        }
+        if (points == 0) return;
+        paint.setColor(color);
+        float thickness = 1.6f * getResources().getDisplayMetrics().density;
+        if (points == 1) {
+            canvas.drawCircle(x, pointY, thickness, paint);
+        } else {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(thickness);
+            canvas.drawPath(path, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setStrokeWidth(0);
         }
     }
 

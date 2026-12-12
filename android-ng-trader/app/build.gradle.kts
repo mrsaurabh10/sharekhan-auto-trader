@@ -10,8 +10,8 @@ android {
         applicationId = "org.com.sharekhan.ng"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 6
+        versionName = "0.2.4"
         buildConfigField("String", "SERVER_URL", "\"https://esophagus-steam-iodize.ngrok-free.dev\"")
     }
 
@@ -34,4 +34,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

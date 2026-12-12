@@ -92,6 +92,21 @@ public class AppNgMarket {
                 && NaturalGasContracts.expiry(row) != null;
     }
 
+    void retainStream(String owner, int future, Set<Integer> previous, Set<Integer> next) {
+        for (int code : previous) {
+            if (next.contains(code)) continue;
+            String name = owner + ":" + code;
+            subscriptions.releaseFullFeed(name);
+            if (code != future) subscriptions.releaseLtpFeed(name);
+        }
+        for (int code : next) {
+            if (previous.contains(code)) continue;
+            String name = owner + ":" + code;
+            subscriptions.retainFullFeed(name, EXCHANGE + code);
+            if (code != future) subscriptions.retainLtpFeed(name, EXCHANGE + code);
+        }
+    }
+
     synchronized void watch(int code) {
         String owner = "app-ng:" + code;
         String key = EXCHANGE + code;
@@ -165,9 +180,16 @@ public class AppNgMarket {
     }
 
     List<Candle> chart(int futureId, int minutes) {
+        return chart(futureId, minutes, false);
+    }
+
+    List<Candle> chart(int futureId, int minutes, boolean live) {
         if (minutes != 5 && minutes != 15) throw new ResponseStatusException(BAD_REQUEST, "Use a 5m or 15m interval");
         Map<LocalDateTime, Candle> buckets = new LinkedHashMap<>();
-        candles.candles(futureId, LocalDateTime.now(MARKET_ZONE)).stream()
+        LocalDateTime now = LocalDateTime.now(MARKET_ZONE);
+        var source = candles.candles(futureId, now).stream();
+        if (live) source = java.util.stream.Stream.concat(source, candles.forming(futureId, now).stream());
+        source
                 .filter(candle -> candle.date() != null && candle.time() != null)
                 .filter(candle -> positive(candle.open()) && positive(candle.high()) && positive(candle.low()) && positive(candle.close()))
                 .sorted(Comparator.comparing(StrategyCandle::date).thenComparing(StrategyCandle::time))

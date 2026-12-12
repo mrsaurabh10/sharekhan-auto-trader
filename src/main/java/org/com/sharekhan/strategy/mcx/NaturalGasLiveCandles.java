@@ -181,6 +181,17 @@ public class NaturalGasLiveCandles {
         while(state.completed.size()>1000)state.completed.pollFirstEntry();
         repository.deleteByInstrumentKeyAndCandleTimeBefore(key(code),nextStart.minusDays(14));
     }
+    /** The observed portion of the current bar, for display only. */
+    public synchronized Optional<StrategyCandle> forming(Integer code, LocalDateTime now) {
+        var state = watched.get(code);
+        if (state == null || state.bar == null || state.previousAt == null
+                || state.problem != null || state.previousAt.isBefore(now.minusSeconds(15))) return Optional.empty();
+        var bar = state.bar;
+        if (now.isBefore(bar.start) || !now.isBefore(bar.start.plusMinutes(5))) return Optional.empty();
+        return Optional.of(new StrategyCandle(bar.start.toLocalDate(), bar.start.toLocalTime(),
+                bar.open, bar.high, bar.low, bar.close, bar.volume));
+    }
+
     public synchronized List<StrategyCandle> completed(Integer code, LocalDateTime now) {
         var state=watched.get(code);
         if(state==null)return List.of();

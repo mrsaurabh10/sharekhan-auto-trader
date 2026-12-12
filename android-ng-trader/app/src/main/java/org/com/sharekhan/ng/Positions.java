@@ -42,16 +42,13 @@ final class Positions {
         return new JSONArray(items.values());
     }
 
-    static JSONObject populate(JSONObject screen, JSONArray executions) throws JSONException {
+    static JSONObject populate(JSONObject screen, JSONArray executions, JSONObject marks, Instant now) throws JSONException {
         var groups = new LinkedHashMap<Integer, Position>();
-        var now = Instant.now();
         for (int i = 0; i < executions.length(); i++) {
             var row = executions.getJSONObject(i);
-            if (!"app_ng".equalsIgnoreCase(row.optString("source")) || !row.optBoolean("simulator")
-                    || !"MX".equalsIgnoreCase(row.optString("exchange"))
-                    || !"NATURALGAS".equalsIgnoreCase(row.optString("symbol"))
-                    || row.optInt("scripCode") <= 0 || row.optLong("quantity") <= 0) continue;
-            groups.computeIfAbsent(row.getInt("scripCode"), ignored -> new Position(row)).add(row, now);
+            int code = row.optInt("scripCode");
+            if (code <= 0 || row.optLong("quantity") <= 0) continue;
+            groups.computeIfAbsent(code, ignored -> new Position(row)).add(row, marks.optJSONObject(Integer.toString(code)), now);
         }
         var positions = new JSONArray();
         var sum = BigDecimal.ZERO;
@@ -85,19 +82,20 @@ final class Positions {
             contract = row;
         }
 
-        void add(JSONObject row, Instant now) throws JSONException {
+        void add(JSONObject row, JSONObject mark, Instant now) throws JSONException {
             revision = Math.max(revision, row.getLong("id"));
             lots += row.getInt("lots");
             long quantity = row.getLong("quantity");
             units += quantity;
             if (row.isNull("actualEntryPrice")) costKnown = false;
             else cost = cost.add(decimal(row, "actualEntryPrice").multiply(BigDecimal.valueOf(quantity)));
-            Instant tick = time(row.optString("runningPnlAsOf"));
-            boolean usable = tick != null && !tick.isAfter(now) && !row.isNull("lastKnownPrice")
-                    && decimal(row, "lastKnownPrice").signum() > 0;
-            if (usable && (observed == null || tick.isAfter(observed))) {
-                observed = tick;
-                cmp = decimal(row, "lastKnownPrice");
+            if (mark != null && observed == null && !mark.isNull("price")) {
+                Instant tick = time(mark.optString("time"));
+                BigDecimal price = decimal(mark, "price");
+                if (tick != null && !tick.isAfter(now) && price.signum() > 0) {
+                    observed = tick;
+                    cmp = price;
+                }
             }
             if (!row.isNull("appNgLimitPrice")) {
                 limit = row.getDouble("appNgLimitPrice");

@@ -218,7 +218,11 @@ public class WebSocketClientService  {
                 log.warn("MCX live candle observation failed for scrip {} ({})",scripCode,collectorError.getClass().getSimpleName());
             }
             var quantities=QuotePayloadParser.extractQuantities(data,bidAsk);
-            processLtpUpdate(scripCode, ltp, bestBid, bestAsk, QuotePayloadParser.exchange(data),quantities.bid(),quantities.ask());
+            String exchange = QuotePayloadParser.exchange(data);
+            processLtpUpdate(scripCode, ltp, bestBid, bestAsk, exchange, quantities.bid(), quantities.ask());
+            if (exchange == null || "MX".equalsIgnoreCase(exchange) || "MCX".equalsIgnoreCase(exchange)) {
+                eventPublisher.publishEvent(new org.com.sharekhan.appng.AppNgStream.QuoteChanged(scripCode));
+            }
         }
     }
 

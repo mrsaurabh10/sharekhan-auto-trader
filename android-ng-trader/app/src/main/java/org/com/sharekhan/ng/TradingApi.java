@@ -12,6 +12,12 @@ import java.net.HttpURLConnection;
 import java.net.HttpCookie;
 import java.net.URI;
 import android.net.Uri;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okhttp3.Response;
+import java.util.concurrent.TimeUnit;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
@@ -75,9 +81,47 @@ final class TradingApi {
         return Positions.futures(master.getJSONArray("rows"));
     }
 
-    JSONObject screen(int futureId) throws IOException, JSONException {
-        var market = new JSONObject(request("GET", API + "/screen/" + futureId, null, null, false));
-        return Positions.populate(market, executions("EXECUTED", ""));
+    private static final OkHttpClient STREAMS = new OkHttpClient.Builder()
+            .followRedirects(false).pingInterval(15, TimeUnit.SECONDS).build();
+
+    WebSocket stream(int futureId, int minutes, WebSocketListener listener) throws IOException {
+        URI uri = base.resolve(API + "/stream?futureId=" + futureId + "&minutes=" + minutes);
+        var request = new Request.Builder().url(uri.toString());
+        for (var header : cookies.get(uri, Collections.emptyMap()).entrySet()) {
+            request.header(header.getKey(), String.join("; ", header.getValue()));
+        }
+        if (uri.getHost().endsWith(".ngrok-free.dev")) request.header("ngrok-skip-browser-warning", "true");
+        return STREAMS.newWebSocket(request.build(), new WebSocketListener() {
+            @Override
+            public void onOpen(WebSocket socket, Response response) {
+                try {
+                    cookies.put(uri, response.headers().toMultimap());
+                } catch (IOException ignored) {
+                    // An existing session or remember-me cookie can still authenticate REST calls.
+                }
+                listener.onOpen(socket, response);
+            }
+
+            @Override
+            public void onMessage(WebSocket socket, String text) {
+                listener.onMessage(socket, text);
+            }
+
+            @Override
+            public void onClosing(WebSocket socket, int code, String reason) {
+                socket.close(1000, null);
+            }
+
+            @Override
+            public void onClosed(WebSocket socket, int code, String reason) {
+                listener.onClosed(socket, code, reason);
+            }
+
+            @Override
+            public void onFailure(WebSocket socket, Throwable failure, Response response) {
+                listener.onFailure(socket, failure, response);
+            }
+        });
     }
 
     JSONArray closedExecutions(java.time.LocalDate day) throws IOException, JSONException {
@@ -97,16 +141,10 @@ final class TradingApi {
         return executions;
     }
 
-    JSONArray chart(int futureId, int minutes) throws IOException, JSONException {
-        return new JSONArray(request("GET", API + "/chart/" + futureId + "?minutes=" + minutes, null, null, false));
-    }
-
     String submit(String action, JSONObject order) throws IOException, JSONException {
-        if (csrfValue == null) {
-            var csrf = csrf();
-            csrfHeader = csrf.getString("header");
-            csrfValue = csrf.getString("token");
-        }
+        var csrf = csrf();
+        csrfHeader = csrf.getString("header");
+        csrfValue = csrf.getString("token");
         String actionId = encode(order.getString("actionId"));
         long revision = order.getLong("revision");
         if ("buy".equals(action)) {

@@ -48,6 +48,7 @@ public class AppNgTrading {
     public static final String LIMIT_EXIT = "APP_NG_LIMIT";
 
     private final AppNgMarket market;
+    private final org.springframework.context.ApplicationEventPublisher events;
     private final ScriptMasterRepository scripts;
     private final TriggeredTradeSetupRepository trades;
     private final AppNgActions actions;
@@ -253,6 +254,7 @@ public class AppNgTrading {
             var book = market.book(leg.getScripCode());
             if (book.isPresent() && book.get().getBestBid() >= leg.getAppNgLimitPrice()) {
                 fillExit(leg, book.get().getBestBid(), LIMIT_EXIT);
+                events.publishEvent(new AppNgStream.PositionChanged());
             }
         }
     }
@@ -286,7 +288,18 @@ public class AppNgTrading {
         entityManager.flush();
         String result = mutation.get();
         actions.findById(id).orElseThrow().complete(result);
+        events.publishEvent(new AppNgStream.PositionChanged());
         return new Result(result);
+    }
+
+    record OpenFill(long id, int scripCode, double strikePrice, String optionType,
+                    String expiry, long quantity, int lots, Double actualEntryPrice,
+                    Double appNgLimitPrice, UUID appNgLimitId) {}
+
+    List<OpenFill> streamFills(int futureId) {
+        return openForFuture(futureId).stream().map(fill -> new OpenFill(fill.getId(), fill.getScripCode(),
+                fill.getStrikePrice(), fill.getOptionType(), fill.getExpiry(), fill.getQuantity(), fill.getLots(),
+                fill.getActualEntryPrice(), fill.getAppNgLimitPrice(), fill.getAppNgLimitId())).toList();
     }
 
     private List<TriggeredTradeSetupEntity> openForFuture(int futureId) {

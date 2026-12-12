@@ -9,7 +9,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -26,6 +25,10 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import java.time.Instant;
 
 import java.math.BigDecimal;
 import java.text.NumberFormat;
@@ -46,9 +49,7 @@ public final class MainActivity extends Activity {
     private static final int LINE = 0xffdce5f0;
 
     private final ExecutorService orders = Executors.newSingleThreadExecutor();
-    private final ExecutorService quotes = Executors.newSingleThreadExecutor();
     private final ExecutorService history = Executors.newSingleThreadExecutor();
-    private final ExecutorService charts = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final NumberFormat currency = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IN"));
     private TradingApi api;
@@ -56,7 +57,7 @@ public final class MainActivity extends Activity {
     private ClosedPositions closedStore;
     private String historyAccount = "";
     private java.time.LocalDate historyDay;
-    private long nextHistoryRefresh;
+    private boolean historyRequested;
     private boolean historyLoading;
     private boolean historySynced;
     private JSONArray closedRows = new JSONArray();
@@ -64,12 +65,13 @@ public final class MainActivity extends Activity {
     private int futureId;
     private int minutes = 5;
     private int generation;
-    private int chartGeneration;
-    private boolean polling;
-    private boolean refreshing;
-    private boolean loadingChart;
+    private boolean foreground;
+    private int streamGeneration;
+    private int reconnectAttempts;
+    private boolean streamReady;
+    private WebSocket socket;
+    private JSONArray fills = new JSONArray();
     private boolean submitting;
-    private long chartUpdatedAt;
     private JSONObject snapshot;
     private String message = "";
     private Pending pending;
@@ -94,17 +96,6 @@ public final class MainActivity extends Activity {
 
     private record Pending(String action, JSONObject body) {}
 
-    private final Runnable ticker = new Runnable() {
-        @Override
-        public void run() {
-            if (!polling) return;
-            refresh();
-            refreshHistory();
-            if (SystemClock.elapsedRealtime() - chartUpdatedAt > 25_000) refreshChart();
-            handler.postDelayed(this, 1500);
-        }
-    };
-
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -125,24 +116,22 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        polling = true;
-        handler.post(ticker);
+        foreground = true;
+        connectStream();
     }
 
     @Override
     protected void onStop() {
-        polling = false;
-        handler.removeCallbacks(ticker);
+        foreground = false;
+        stopStream();
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
-        charts.shutdownNow();
         history.execute(closedStore::close);
         history.shutdown();
-        quotes.shutdownNow();
         orders.shutdown();
         super.onDestroy();
     }
@@ -239,7 +228,7 @@ public final class MainActivity extends Activity {
 
     private void showPicker() {
         generation++;
-        chartGeneration++;
+        stopStream();
         futureId = 0;
         snapshot = null;
         resetLayout();
@@ -277,9 +266,10 @@ public final class MainActivity extends Activity {
 
     private void choose(JSONObject contract) {
         generation++;
-        chartGeneration++;
+        stopStream();
         futureId = contract.optInt("id");
-        chartUpdatedAt = 0;
+        snapshot = null;
+        fills = new JSONArray();
         message = "";
         resetLayout();
         header("Natural Gas Futures", "MCX  ·  SIMULATOR");
@@ -305,6 +295,16 @@ public final class MainActivity extends Activity {
         fifteenMinutes.setOnClickListener(view -> changeInterval(15));
         chart = new FuturesChart(this);
         quote.addView(chart, new LinearLayout.LayoutParams(-1, dp(170)));
+        var chartLegend = row();
+        quote.addView(chartLegend, spaced(-1, 3));
+        var ema9Legend = text("EMA 9", 12, FuturesChart.EMA_9_COLOR);
+        bold(ema9Legend);
+        chartLegend.addView(ema9Legend);
+        var ema20Legend = text("EMA 20", 12, FuturesChart.EMA_20_COLOR);
+        bold(ema20Legend);
+        var ema20Params = new LinearLayout.LayoutParams(-2, -2);
+        ema20Params.setMarginStart(dp(14));
+        chartLegend.addView(ema20Legend, ema20Params);
 
         var ticket = section();
         var ticketHeader = row();
@@ -375,103 +375,104 @@ public final class MainActivity extends Activity {
         closed.addView(closedTitle);
         closedPositions = column();
         closed.addView(closedPositions, spaced(-1, 7));
-        nextHistoryRefresh = 0;
         historyDay = null;
         closedRows = new JSONArray();
         historySynced = false;
         renderClosed();
-        refreshHistory();
-
         render();
-        refresh();
-        refreshChart();
+        connectStream();
     }
 
     private void changeInterval(int interval) {
         if (minutes == interval) return;
         minutes = interval;
-        chartGeneration++;
         chart.clear("Loading futures chart…");
         styleButton(fiveMinutes, minutes == 5);
         styleButton(fifteenMinutes, minutes == 15);
-        chartUpdatedAt = 0;
-        refreshChart();
+        connectStream();
     }
 
-    private void refresh() {
-        if (api == null || futureId == 0 || refreshing || submitting) return;
-        refreshing = true;
-        int requestedFuture = futureId;
-        int requestedGeneration = generation;
-        TradingApi client = api;
-        quotes.execute(() -> {
-            try {
-                JSONObject result = client.screen(requestedFuture);
-                runOnUiThread(() -> {
-                    refreshing = false;
-                    if (isDestroyed() || requestedGeneration != generation) return;
-                    if (submitting) return;
-                    snapshot = result;
-                    render();
-                });
-            } catch (Exception failure) {
-                runOnUiThread(() -> {
-                    refreshing = false;
-                    if (isDestroyed() || requestedGeneration != generation || submitting) return;
-                    snapshot = null;
-                    if (failure instanceof TradingApi.ApiError apiError && apiError.code == 401 && pending == null) {
-                        disconnect(error(failure));
-                    } else {
-                        message = error(failure);
-                        messageIsError = true;
-                        render();
-                    }
-                });
-            }
-        });
+    private void stopStream() {
+        streamGeneration++;
+        streamReady = false;
+        if (socket != null) {
+            socket.cancel();
+            socket = null;
+        }
     }
 
-    private void refreshChart() {
-        if (api == null || futureId == 0 || loadingChart) return;
-        loadingChart = true;
-        chartUpdatedAt = SystemClock.elapsedRealtime();
-        int requestedFuture = futureId;
-        int requestedInterval = minutes;
-        int requestedGeneration = chartGeneration;
-        TradingApi client = api;
-        charts.execute(() -> {
-            try {
-                JSONArray result = client.chart(requestedFuture, requestedInterval);
-                runOnUiThread(() -> {
-                    loadingChart = false;
-                    if (isDestroyed()) return;
-                    if (requestedGeneration == chartGeneration) chart.show(result);
-                    else {
-                        chartUpdatedAt = 0;
-                        refreshChart();
-                    }
-                });
-            } catch (Exception failure) {
-                runOnUiThread(() -> {
-                    loadingChart = false;
-                    if (isDestroyed()) return;
-                    if (requestedGeneration == chartGeneration) chart.clear("Futures candles unavailable");
-                    else {
-                        chartUpdatedAt = 0;
-                        refreshChart();
-                    }
-                });
-            }
-        });
+    private void connectStream() {
+        stopStream();
+        if (!foreground || api == null || futureId == 0) return;
+        int request = streamGeneration;
+        render();
+        try {
+            socket = api.stream(futureId, minutes, new WebSocketListener() {
+                @Override
+                public void onMessage(WebSocket socket, String value) {
+                    runOnUiThread(() -> {
+                        if (request != streamGeneration || isDestroyed()) return;
+                        try {
+                            var frame = new JSONObject(value);
+                            var updatedFills = frame.optJSONArray("fills");
+                            if (updatedFills != null) {
+                                fills = updatedFills;
+                                refreshHistory();
+                            }
+                            var candles = frame.optJSONArray("candles");
+                            if (candles != null) chart.show(candles);
+                            snapshot = Positions.populate(frame.getJSONObject("screen"), fills,
+                                    frame.getJSONObject("marks"), Instant.parse(frame.getString("asOf")));
+                            streamReady = true;
+                            reconnectAttempts = 0;
+                            render();
+                        } catch (Exception invalid) {
+                            streamLost(request, 0);
+                        }
+                    });
+                }
+
+                @Override
+                public void onClosed(WebSocket socket, int code, String reason) {
+                    runOnUiThread(() -> streamLost(request, 0));
+                }
+
+                @Override
+                public void onFailure(WebSocket socket, Throwable failure, Response response) {
+                    int status = response == null ? 0 : response.code();
+                    runOnUiThread(() -> streamLost(request, status));
+                }
+            });
+            handler.postDelayed(() -> {
+                if (request == streamGeneration && !streamReady) streamLost(request, 0);
+            }, 20_000);
+        } catch (Exception unavailable) {
+            streamLost(request, 0);
+        }
+    }
+
+    private void streamLost(int request, int status) {
+        if (request != streamGeneration || !foreground || isDestroyed()) return;
+        if (status == 401 || status == 403 || status == 302) {
+            disconnect("Your saved sign-in expired. Please sign in again.");
+            return;
+        }
+        stopStream();
+        int retryGeneration = streamGeneration;
+        render();
+        long delay = Math.min(30_000, 1000L << Math.min(++reconnectAttempts, 5));
+        handler.postDelayed(() -> {
+            if (retryGeneration == streamGeneration) connectStream();
+        }, delay);
     }
 
     private void render() {
         if (futureId == 0) return;
         var price = snapshot == null ? null : snapshot.optJSONObject("futuresPrice");
         futurePrice.setText(price == null ? "—" : money(price.optDouble("amount")));
-        priceStatus.setText(price == null ? "Waiting for futures quote"
-                : price.optBoolean("fresh") ? "Futures CMP" : "Last futures quote · stale");
-        chart.mark(price != null && price.optBoolean("fresh") ? price.optDouble("amount") : null);
+        priceStatus.setText(!streamReady ? "Connecting to live quotes…" : price == null ? "Waiting for futures quote"
+                : price.optBoolean("fresh") ? "Futures CMP · live" : "Last futures quote · stale");
+        chart.mark(streamReady && price != null && price.optBoolean("fresh") ? price.optDouble("amount") : null);
         JSONArray atmTickets = array(snapshot, "atm");
         var atmCe = side(atmTickets, "CE");
         var atmPe = side(atmTickets, "PE");
@@ -597,9 +598,12 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshHistory() {
-        if (api == null || futureId == 0 || historyAccount.isEmpty() || historyLoading || submitting) return;
+        if (api == null || futureId == 0 || historyAccount.isEmpty()) return;
+        if (historyLoading) {
+            historyRequested = true;
+            return;
+        }
         var day = ClosedPositions.today();
-        if (day.equals(historyDay) && SystemClock.elapsedRealtime() < nextHistoryRefresh) return;
         if (!day.equals(historyDay)) {
             historyDay = day;
             closedRows = new JSONArray();
@@ -607,7 +611,6 @@ public final class MainActivity extends Activity {
             renderClosed();
         }
         historyLoading = true;
-        nextHistoryRefresh = SystemClock.elapsedRealtime() + 15_000;
         int requestGeneration = generation;
         var client = api;
         String account = historyAccount;
@@ -619,7 +622,13 @@ public final class MainActivity extends Activity {
             } catch (Exception failure) {
                 android.util.Log.w("ClosedPositions", "Could not sync closed positions", failure);
             } finally {
-                runOnUiThread(() -> historyLoading = false);
+                runOnUiThread(() -> {
+                    historyLoading = false;
+                    if (historyRequested && !isDestroyed()) {
+                        historyRequested = false;
+                        refreshHistory();
+                    }
+                });
             }
         });
     }
@@ -706,7 +715,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canSubmit() {
-        return snapshot != null && pending == null && !submitting;
+        return streamReady && snapshot != null && pending == null && !submitting;
     }
 
     private void startAction(String action, JSONObject body) {
@@ -719,7 +728,6 @@ public final class MainActivity extends Activity {
     private void submitPending() {
         if (pending == null || submitting || api == null) return;
         submitting = true;
-        generation++;
         render();
         var action = pending;
         var client = api;
@@ -747,16 +755,15 @@ public final class MainActivity extends Activity {
         snapshot = null;
         messageIsError = failed;
         message = result;
-        if (!failed) nextHistoryRefresh = 0;
         render();
-        refresh();
+        connectStream();
     }
 
     private void disconnect(String reason) {
         savedSignIn.clear();
         api = null;
         generation++;
-        chartGeneration++;
+        stopStream();
         futureId = 0;
         showLogin(reason);
     }

@@ -15,6 +15,7 @@ public class NaturalGasMarketData {
     private final NaturalGasShoonyaCandles shoonya;
     private final Map<Integer, Cached> cache=new HashMap<>();
     private record Cached(LocalDateTime loaded, List<StrategyCandle> candles) { }
+    public Optional<StrategyCandle> forming(Integer code, LocalDateTime now) { return live.forming(code, now); }
     public void watch(Integer code) { live.watch(code); }
     public String status(Integer code) { return live.status(code); }
     public synchronized List<StrategyCandle> candles(Integer code, LocalDateTime now) {
