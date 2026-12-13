@@ -8,6 +8,7 @@ import org.com.sharekhan.entity.BrokerCredentialsEntity;
 import org.com.sharekhan.entity.ScriptMasterEntity;
 import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
 import org.com.sharekhan.enums.Broker;
+import org.com.sharekhan.repository.AppUserRepository;
 import org.com.sharekhan.repository.BrokerCredentialsRepository;
 import org.com.sharekhan.repository.ScriptMasterRepository;
 import org.com.sharekhan.repository.TriggeredTradeSetupRepository;
@@ -23,7 +24,6 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,11 +55,28 @@ public class AppNgTrading {
     private final BrokerRoutingService routing;
     private final TradingMessageService sourceSubscriptions;
     private final BrokerCredentialsRepository credentials;
+    private final AppUserRepository users;
     private final TradeExecutionService execution;
     @PersistenceContext private EntityManager entityManager;
 
     record Ticket(int optionId, double strike, String side, String expiry, Double cmp, boolean add, boolean ready, long revision) {}
-    record Snapshot(AppNgMarket.Price futuresPrice, List<Ticket> atm, List<Ticket> tickets, int simulatorAccounts, List<Ticket> positionTickets) {}
+    private record Owner(Long userId, Long accountId) {
+        static Owner of(TriggeredTradeSetupEntity fill) {
+            return new Owner(fill.getAppUserId(), fill.getBrokerCredentialsId());
+        }
+        static Owner of(BrokerCredentialsEntity account) {
+            return new Owner(account.getAppUserId(), account.getId());
+        }
+    }
+    record AccountTicket(long appUserId, long brokerAccountId, Ticket ticket) {}
+    record Account(long brokerAccountId, long userId, String userLabel, String brokerLabel) {}
+    record Snapshot(AppNgMarket.Price futuresPrice, List<Ticket> atm, List<Ticket> tickets, int simulatorAccounts,
+                    List<Ticket> positionTickets, List<Account> accounts, List<AccountTicket> accountAtm,
+                    List<AccountTicket> accountPositions) {
+        Snapshot(AppNgMarket.Price price, List<Ticket> atm, List<Ticket> tickets, int accounts, List<Ticket> positions) {
+            this(price, atm, tickets, accounts, positions, List.of(), List.of(), List.of());
+        }
+    }
     public record Buy(UUID actionId, int futureId, int optionId, String side, int lots, boolean add, long revision) {}
     record Close(UUID actionId, int futureId, int optionId, long revision, Double limit, UUID limitId) {}
     public record Result(String message) {}
@@ -87,7 +104,7 @@ public class AppNgTrading {
         var accounts = targets();
         var accountIds = accounts.stream().map(BrokerCredentialsEntity::getId).collect(Collectors.toSet());
         var heldByCode = open.stream()
-                .filter(leg -> Objects.equals(leg.getSpotScripCode(), futureId))
+                .filter(leg -> Objects.equals(leg.getSpotScripCode(), futureId) && leg.getBrokerCredentialsId() != null && leg.getAppUserId() != null)
                 .collect(Collectors.groupingBy(TriggeredTradeSetupEntity::getScripCode));
         var positionTickets = heldByCode.entrySet().stream().map(entry -> {
             var held = entry.getValue();
@@ -102,7 +119,35 @@ public class AppNgTrading {
             if (held.size() == 1) return held.getFirst();
             return atm.stream().filter(t -> t.side().equals(side)).findFirst().orElse(null);
         }).filter(Objects::nonNull).toList();
-        return new Snapshot(futuresPrice, atm, tickets, accounts.size(), positionTickets);
+        var eligible = accounts.stream().map(Owner::of).collect(Collectors.toSet());
+        var accountPositions = positionTickets.stream().flatMap(quote -> heldByCode.get(quote.optionId()).stream()
+                .collect(Collectors.groupingBy(Owner::of))
+                .entrySet().stream().map(entry -> scoped(quote, entry.getKey(), entry.getValue(), true, eligible))).toList();
+        var accountAtm = accounts.stream().flatMap(account -> atm.stream().map(quote -> scoped(quote, Owner.of(account),
+                heldByCode.getOrDefault(quote.optionId(), List.of()).stream()
+                        .filter(leg -> Owner.of(account).equals(Owner.of(leg))).toList(),
+                futuresPrice.fresh(), eligible))).toList();
+        return new Snapshot(futuresPrice, atm, tickets, accounts.size(), positionTickets,
+                labels(accounts), accountAtm, accountPositions);
+    }
+
+    private AccountTicket scoped(Ticket quote, Owner owner, List<TriggeredTradeSetupEntity> held,
+                                 boolean current, Set<Owner> eligible) {
+        boolean ready = current && eligible.contains(owner) && market.book(quote.optionId()).isPresent()
+                && NaturalGasContracts.expiry(quote.expiry()).isAfter(LocalDate.now(MARKET_ZONE))
+                && held.stream().noneMatch(leg -> leg.getAppNgLimitPrice() != null);
+        var ticket = new Ticket(quote.optionId(), quote.strike(), quote.side(), quote.expiry(), quote.cmp(),
+                !held.isEmpty(), ready, held.isEmpty() ? 0 : revision(held));
+        return new AccountTicket(owner.userId(), owner.accountId(), ticket);
+    }
+
+    private List<Account> labels(List<BrokerCredentialsEntity> accounts) {
+        if (accounts.isEmpty()) return List.of();
+        var names = users.findAllById(accounts.stream().map(BrokerCredentialsEntity::getAppUserId).distinct().toList())
+                .stream().collect(Collectors.toMap(org.com.sharekhan.entity.AppUser::getId, org.com.sharekhan.entity.AppUser::getUsername));
+        return accounts.stream().map(account -> new Account(account.getId(), account.getAppUserId(),
+                names.getOrDefault(account.getAppUserId(), "User #" + account.getAppUserId()),
+                "Simulator #" + account.getId())).toList();
     }
 
     private List<Ticket> atmTickets(List<ScriptMasterEntity> chain, ScriptMasterEntity future, AppNgMarket.Price price,
@@ -143,10 +188,16 @@ public class AppNgTrading {
 
     @Transactional
     public Result buy(Buy order, boolean currentAtm) {
+        return buy(order, currentAtm, null);
+    }
+
+    @Transactional
+    public Result buy(Buy order, boolean currentAtm, Long brokerAccountId) {
         if (order.lots() < 1 || order.lots() > 3 || !("CE".equals(order.side()) || "PE".equals(order.side()))) {
             throw new ResponseStatusException(BAD_REQUEST, "Choose CE or PE and 1 to 3 lots");
         }
-        return mutate(order.actionId(), order.futureId(), order.toString() + (currentAtm ? ":ATM" : ""), () -> {
+        return mutate(order.actionId(), order.futureId(), order.toString() + (currentAtm ? ":ATM" : "")
+                + (brokerAccountId == null ? "" : ":account:" + brokerAccountId), () -> {
             var chain = market.chain();
             var future = market.future(chain, order.futureId());
             var option = market.option(chain, order.optionId());
@@ -154,17 +205,21 @@ public class AppNgTrading {
             if (!order.side().equals(option.getOptionType()) || expiry.filter(NaturalGasContracts.expiry(option)::equals).isEmpty())
                 throw conflict("Option expiry changed. Refresh and try again.");
 
-            var held = openForFuture(order.futureId()).stream()
-                    .filter(leg -> leg.getScripCode() == order.optionId()).toList();
+            var available = targets();
+            if (brokerAccountId == null && available.size() > 1)
+                throw conflict("Choose a Simulator account in the updated app.");
+            var account = available.stream().filter(candidate -> brokerAccountId == null || brokerAccountId.equals(candidate.getId()))
+                    .findFirst().orElseThrow(() -> conflict("No eligible Simulator account subscribes to app_ng."));
+            var buyer = Owner.of(account);
+            var allHeld = openForFuture(order.futureId()).stream().filter(leg -> leg.getScripCode() == order.optionId()).toList();
+            if (brokerAccountId == null && allHeld.stream().anyMatch(leg -> !buyer.equals(Owner.of(leg))))
+                throw conflict("Choose a Simulator account in the updated app.");
+            var held = allHeld.stream().filter(leg -> buyer.equals(Owner.of(leg))).toList();
             if (order.add() != !held.isEmpty()) throw conflict("Position changed. Review the updated ticket.");
-            List<BrokerCredentialsEntity> accounts = targets();
             if (order.add()) {
                 if (revision(held) != order.revision()) throw conflict("Position changed. Review the updated lots.");
                 if (held.stream().anyMatch(leg -> leg.getAppNgLimitPrice() != null))
-                    throw conflict("Held contract changed or already has a working exit.");
-                Set<Long> owners = new HashSet<>();
-                held.forEach(leg -> owners.add(leg.getBrokerCredentialsId()));
-                accounts = accounts.stream().filter(account -> owners.contains(account.getId())).toList();
+                    throw conflict("This account already has a working exit.");
             }
             if (currentAtm || !order.add()) {
                 AppNgMarket.Price futurePrice = market.price(order.futureId());
@@ -177,10 +232,9 @@ public class AppNgTrading {
                 }
                 if (atmCode != order.optionId()) throw conflict("ATM moved. Review the updated strike and tap again.");
             }
-            if (accounts.isEmpty()) throw conflict("No eligible Simulator account subscribes to app_ng.");
             if (option.getLotSize() == null || option.getLotSize() <= 0) throw conflict("Lot size is unavailable.");
             double ask = market.book(order.optionId()).orElseThrow(() -> conflict("Waiting for a fresh option ask.")).getBestAsk();
-            accounts.forEach(account -> fillEntry(account, option, order, ask));
+            fillEntry(account, option, order, ask);
             return (order.add() ? "Add filled" : "Buy filled") + " in Simulator";
         });
     }
@@ -201,18 +255,27 @@ public class AppNgTrading {
 
     @Transactional
     public Result squareOff(long tradeId, UUID actionId, Double limit, UUID limitId, boolean cancelLimit) {
+        return squareOff(tradeId, actionId, limit, limitId, cancelLimit, null);
+    }
+
+    @Transactional
+    public Result squareOff(long tradeId, UUID actionId, Double limit, UUID limitId, boolean cancelLimit, Long brokerAccountId) {
         var trade = trades.findById(tradeId).filter(leg -> SOURCE.equals(leg.getSource()))
                 .orElseThrow(() -> conflict("This trade does not belong to app_ng."));
         var order = new Close(actionId, trade.getSpotScripCode(), trade.getScripCode(), tradeId, limit, limitId);
+        var owner = Owner.of(trade);
+        if (owner.accountId() == null || owner.userId() == null
+                || (brokerAccountId != null && !brokerAccountId.equals(owner.accountId())))
+            throw conflict("The position belongs to a different Simulator account.");
         // Re-read mutable position state after acquiring the futures lock.
         entityManager.detach(trade);
         if (cancelLimit && limit != null) throw new ResponseStatusException(BAD_REQUEST, "Cancel a limit without a new price.");
-        return cancelLimit ? cancel(order) : close(order);
+        return cancelLimit ? cancel(order, owner, brokerAccountId) : close(order, owner, brokerAccountId);
     }
 
-    private Result close(Close order) {
-        return mutate(order.actionId(), order.futureId(), order.toString(), () -> {
-            var legs = requirePosition(order);
+    private Result close(Close order, Owner owner, Long requestedAccount) {
+        return mutate(order.actionId(), order.futureId(), order.toString() + accountSuffix(requestedAccount), () -> {
+            var legs = requirePosition(order, owner, requestedAccount == null);
             if (legs.stream().anyMatch(leg -> leg.getAppNgLimitPrice() != null))
                 throw conflict("Cancel the working limit before placing another exit.");
             if (order.limit() != null) {
@@ -231,9 +294,9 @@ public class AppNgTrading {
         });
     }
 
-    private Result cancel(Close order) {
-        return mutate(order.actionId(), order.futureId(), "cancel:" + order, () -> {
-            var legs = requirePosition(order);
+    private Result cancel(Close order, Owner owner, Long requestedAccount) {
+        return mutate(order.actionId(), order.futureId(), "cancel:" + order + accountSuffix(requestedAccount), () -> {
+            var legs = requirePosition(order, owner, requestedAccount == null);
             if (order.limitId() == null || legs.stream().anyMatch(leg -> !order.limitId().equals(leg.getAppNgLimitId())))
                 throw conflict("The working limit changed. Review the position.");
             legs.forEach(leg -> {
@@ -292,14 +355,26 @@ public class AppNgTrading {
         return new Result(result);
     }
 
-    record OpenFill(long id, int scripCode, double strikePrice, String optionType,
+    record OpenFill(long id, long appUserId, long brokerAccountId, String userLabel, String brokerLabel,
+                    int scripCode, double strikePrice, String optionType,
                     String expiry, long quantity, int lots, Double actualEntryPrice,
                     Double appNgLimitPrice, UUID appNgLimitId) {}
 
     List<OpenFill> streamFills(int futureId) {
-        return openForFuture(futureId).stream().map(fill -> new OpenFill(fill.getId(), fill.getScripCode(),
-                fill.getStrikePrice(), fill.getOptionType(), fill.getExpiry(), fill.getQuantity(), fill.getLots(),
-                fill.getActualEntryPrice(), fill.getAppNgLimitPrice(), fill.getAppNgLimitId())).toList();
+        var fills = openForFuture(futureId);
+        var names = users.findAllById(fills.stream().map(TriggeredTradeSetupEntity::getAppUserId)
+                        .filter(Objects::nonNull).distinct().toList()).stream()
+                .collect(Collectors.toMap(org.com.sharekhan.entity.AppUser::getId, org.com.sharekhan.entity.AppUser::getUsername));
+        return fills.stream().filter(fill -> fill.getBrokerCredentialsId() != null && fill.getAppUserId() != null)
+                .map(fill -> new OpenFill(fill.getId(), fill.getAppUserId(), fill.getBrokerCredentialsId(),
+                        names.getOrDefault(fill.getAppUserId(), "User #" + fill.getAppUserId()),
+                        "Simulator #" + fill.getBrokerCredentialsId(), fill.getScripCode(), fill.getStrikePrice(),
+                        fill.getOptionType(), fill.getExpiry(), fill.getQuantity(), fill.getLots(),
+                        fill.getActualEntryPrice(), fill.getAppNgLimitPrice(), fill.getAppNgLimitId())).toList();
+    }
+
+    private static String accountSuffix(Long account) {
+        return account == null ? "" : ":account:" + account;
     }
 
     private List<TriggeredTradeSetupEntity> openForFuture(int futureId) {
@@ -307,8 +382,11 @@ public class AppNgTrading {
                 .filter(leg -> Objects.equals(leg.getSpotScripCode(), futureId)).toList();
     }
 
-    private List<TriggeredTradeSetupEntity> requirePosition(Close order) {
-        var legs = openForFuture(order.futureId()).stream().filter(leg -> leg.getScripCode() == order.optionId()).toList();
+    private List<TriggeredTradeSetupEntity> requirePosition(Close order, Owner owner, boolean legacy) {
+        var contract = openForFuture(order.futureId()).stream().filter(leg -> leg.getScripCode() == order.optionId()).toList();
+        if (legacy && contract.stream().anyMatch(leg -> !Owner.of(leg).equals(owner)))
+            throw conflict("Choose a Simulator account in the updated app.");
+        var legs = contract.stream().filter(leg -> Owner.of(leg).equals(owner)).toList();
         if (legs.isEmpty() || revision(legs) != order.revision()) throw conflict("Position changed. Review the updated lots.");
         return legs;
     }

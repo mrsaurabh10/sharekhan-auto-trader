@@ -55,8 +55,9 @@ public class TradeExecutionController {
                                             @RequestParam(required = false) TriggeredTradeStatus exitOrderStatus,
                                             @RequestParam(required = false) UUID actionId,
                                             @RequestParam(required = false) UUID limitId,
-                                            @RequestParam(defaultValue = "false") boolean cancelLimit) {
-        if (actionId != null || limitId != null || cancelLimit) {
+                                            @RequestParam(defaultValue = "false") boolean cancelLimit,
+                                            @RequestParam(required = false) Long brokerAccountId) {
+        if (actionId != null || limitId != null || cancelLimit || brokerAccountId != null) {
             if (!currentUserService.isAdmin()) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body("The app_ng pilot requires an administrator.");
             }
@@ -64,7 +65,9 @@ public class TradeExecutionController {
                 return ResponseEntity.badRequest().body("The app_ng square-off requires an action ID.");
             }
             try {
-                return ResponseEntity.ok(appNg.squareOff(id, actionId, price, limitId, cancelLimit).message());
+                var result = brokerAccountId == null ? appNg.squareOff(id, actionId, price, limitId, cancelLimit)
+                        : appNg.squareOff(id, actionId, price, limitId, cancelLimit, brokerAccountId);
+                return ResponseEntity.ok(result.message());
             } catch (ResponseStatusException rejected) {
                 return ResponseEntity.status(rejected.getStatusCode()).body(rejected.getReason());
             }

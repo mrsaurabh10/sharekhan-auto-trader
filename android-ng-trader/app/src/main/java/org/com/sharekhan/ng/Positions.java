@@ -42,13 +42,16 @@ final class Positions {
         return new JSONArray(items.values());
     }
 
+    private record Key(long userId, long accountId, int optionId) {}
+
     static JSONObject populate(JSONObject screen, JSONArray executions, JSONObject marks, Instant now) throws JSONException {
-        var groups = new LinkedHashMap<Integer, Position>();
+        var groups = new LinkedHashMap<Key, Position>();
         for (int i = 0; i < executions.length(); i++) {
             var row = executions.getJSONObject(i);
             int code = row.optInt("scripCode");
-            if (code <= 0 || row.optLong("quantity") <= 0) continue;
-            groups.computeIfAbsent(code, ignored -> new Position(row)).add(row, marks.optJSONObject(Integer.toString(code)), now);
+            var key = new Key(row.optLong("appUserId"), row.optLong("brokerAccountId"), code);
+            if (code <= 0 || key.userId() <= 0 || key.accountId() <= 0 || row.optLong("quantity") <= 0) continue;
+            groups.computeIfAbsent(key, ignored -> new Position(row)).add(row, marks.optJSONObject(Integer.toString(code)), now);
         }
         var positions = new JSONArray();
         var sum = BigDecimal.ZERO;
@@ -115,6 +118,8 @@ final class Positions {
         JSONObject json(Instant now) throws JSONException {
             BigDecimal pnl = pnl();
             return new JSONObject().put("revision", revision).put("optionId", contract.getInt("scripCode"))
+                    .put("brokerAccountId", contract.getLong("brokerAccountId")).put("appUserId", contract.getLong("appUserId"))
+                    .put("userLabel", contract.getString("userLabel")).put("brokerLabel", contract.getString("brokerLabel"))
                     .put("strike", contract.getDouble("strikePrice")).put("side", contract.getString("optionType"))
                     .put("expiry", contract.getString("expiry")).put("lots", lots)
                     .put("average", costKnown ? cost.divide(BigDecimal.valueOf(units), 8, RoundingMode.HALF_UP) : JSONObject.NULL)

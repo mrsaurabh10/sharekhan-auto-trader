@@ -42,6 +42,7 @@ public class OrderViewController {
     @Autowired private CurrentUserService currentUserService;
     @Autowired private BrokerCredentialsRepository brokerCredentialsRepository;
     @Autowired private ObjectMapper objectMapper;
+    @Autowired(required = false) private org.com.sharekhan.repository.AppUserRepository appUsers;
     @Autowired private org.com.sharekhan.service.BrokerTradeCostService tradeCostCalculator;
     @Autowired private org.com.sharekhan.service.RunningTradePnlService runningTradePnlService;
 
@@ -121,6 +122,9 @@ public class OrderViewController {
             row.put("exercised", charges.exercised());
         }
         addTradeScope(row, trade.getBrokerCredentialsId(), trade.getAppUserId(), scopedUserId);
+        if (org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource()) && trade.getAppUserId() != null && appUsers != null) {
+            appUsers.findById(trade.getAppUserId()).ifPresent(user -> row.put("userLabel", user.getUsername()));
+        }
         return row;
     }
 

@@ -88,6 +88,8 @@ public final class MainActivity extends Activity {
     private TextView positionCount;
     private Button ce;
     private Button pe;
+    private Button buyAccount;
+    private long selectedBuyAccount;
     private Button retry;
     private Button fiveMinutes;
     private Button fifteenMinutes;
@@ -332,6 +334,9 @@ public final class MainActivity extends Activity {
         lots.setAdapter(lotAdapter);
         lots.setContentDescription("Lots per buy");
         ticketHeader.addView(lots, new LinearLayout.LayoutParams(dp(64), dp(48)));
+        buyAccount = button("Choose Simulator account", false);
+        ticket.addView(buyAccount, spaced(-1, 6));
+        buyAccount.setOnClickListener(view -> chooseBuyAccount(array(snapshot, "accounts")));
         var buttons = row();
         ticket.addView(buttons, spaced(-1, 6));
         ce = button("Buy ATM CE", true);
@@ -484,10 +489,18 @@ public final class MainActivity extends Activity {
         } else {
             atm.setText(R.string.waiting_atm);
         }
-        JSONArray heldTickets = array(snapshot, "positionTickets");
-        boolean supportsPositionActions = snapshot != null && snapshot.has("positionTickets");
-        setTicket(ce, supportsPositionActions ? atmCe : null, "CE");
-        setTicket(pe, supportsPositionActions ? atmPe : null, "PE");
+        JSONArray accounts = array(snapshot, "accounts");
+        JSONObject chosenAccount = account(accounts, selectedBuyAccount);
+        if (chosenAccount == null && accounts.length() == 1) chosenAccount = accounts.optJSONObject(0);
+        if (snapshot != null) selectedBuyAccount = chosenAccount == null ? 0 : chosenAccount.optLong("brokerAccountId");
+        buyAccount.setText(chosenAccount == null ? "Choose Simulator account" : accountName(chosenAccount));
+        buyAccount.setEnabled(canSubmit() && accounts.length() > 1);
+        long selectedUser = chosenAccount == null ? 0 : chosenAccount.optLong("userId");
+        JSONArray accountAtm = array(snapshot, "accountAtm");
+        JSONArray heldTickets = array(snapshot, "accountPositions");
+        boolean supportsPositionActions = snapshot != null && snapshot.has("accountPositions");
+        setTicket(ce, atmCe, accountTicket(accountAtm, selectedBuyAccount, selectedUser, atmCe), "CE");
+        setTicket(pe, atmPe, accountTicket(accountAtm, selectedBuyAccount, selectedUser, atmPe), "PE");
         String displayedMessage = message;
         if (submitting) displayedMessage = "Submitting to Simulator…";
         if (displayedMessage.isEmpty() && snapshot != null && snapshot.optInt("simulatorAccounts") == 0) {
@@ -516,32 +529,53 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < open.length(); i++) {
             var position = open.optJSONObject(i);
             if (position == null) continue;
-            JSONObject ticket = null;
-            for (int j = 0; j < heldTickets.length(); j++) {
-                var candidate = heldTickets.optJSONObject(j);
-                if (candidate != null && candidate.optInt("optionId") == position.optInt("optionId")) {
-                    ticket = candidate;
-                    break;
-                }
-            }
-            addPosition(position, ticket);
+            addPosition(position, accountTicket(heldTickets, position.optLong("brokerAccountId"), position.optLong("appUserId"), position));
         }
     }
 
-    private void setTicket(Button button, JSONObject ticket, String side) {
+    private void chooseBuyAccount(JSONArray accounts) {
+        String[] names = new String[accounts.length()];
+        for (int i = 0; i < names.length; i++) names[i] = accountName(accounts.optJSONObject(i));
+        new AlertDialog.Builder(this).setTitle("Simulator account for ATM buys").setItems(names, (dialog, which) -> {
+            selectedBuyAccount = accounts.optJSONObject(which).optLong("brokerAccountId");
+            render();
+        }).show();
+    }
+
+    private static JSONObject account(JSONArray accounts, long id) {
+        for (int i = 0; i < accounts.length(); i++) {
+            var account = accounts.optJSONObject(i);
+            if (account != null && account.optLong("brokerAccountId") == id) return account;
+        }
+        return null;
+    }
+
+    private static JSONObject accountTicket(JSONArray tickets, long account, long user, JSONObject contract) {
+        if (account <= 0 || contract == null) return null;
+        for (int i = 0; i < tickets.length(); i++) {
+            var entry = tickets.optJSONObject(i);
+            if (entry == null || entry.optLong("brokerAccountId") != account || entry.optLong("appUserId") != user) continue;
+            var ticket = entry.optJSONObject("ticket");
+            if (ticket != null && ticket.optInt("optionId") == contract.optInt("optionId")) return ticket;
+        }
+        return null;
+    }
+
+    private void setTicket(Button button, JSONObject display, JSONObject ticket, String side) {
         String label = "Buy ATM " + side;
-        if (ticket != null) {
-            Double value = number(ticket, "cmp");
-            label += "\n" + strike(ticket) + " " + side + " · " + ticket.optString("expiry")
+        if (display != null) {
+            Double value = number(display, "cmp");
+            label += "\n" + strike(display) + " " + side + " · " + display.optString("expiry")
                     + " · " + (value == null ? "—" : money(value));
         }
         button.setText(label);
         button.setEnabled(canSubmit() && ticket != null && ticket.optBoolean("ready"));
-        button.setOnClickListener(view -> buyTicket(ticket, true));
+        long account = selectedBuyAccount;
+        button.setOnClickListener(view -> buyTicket(ticket, true, account));
     }
 
-    private void buyTicket(JSONObject ticket, boolean currentAtm) {
-        if (ticket == null || !ticket.optBoolean("ready")) return;
+    private void buyTicket(JSONObject ticket, boolean currentAtm, long account) {
+        if (account <= 0 || ticket == null || !ticket.optBoolean("ready")) return;
         JSONObject body = object();
         put(body, "futureId", futureId);
         put(body, "optionId", ticket.optInt("optionId"));
@@ -550,6 +584,7 @@ public final class MainActivity extends Activity {
         put(body, "expiry", ticket.optString("expiry"));
         put(body, "lots", lots.getSelectedItemPosition() + 1);
         put(body, "currentAtm", currentAtm);
+        put(body, "brokerAccountId", account);
         put(body, "revision", ticket.optLong("revision"));
         startAction("buy", body);
     }
@@ -566,6 +601,7 @@ public final class MainActivity extends Activity {
         var name = text(positionName(position), 14, INK);
         bold(name);
         values.addView(name);
+        values.addView(text(accountName(position), 12, MUTED));
         Double cmp = number(position, "cmp");
         Double average = number(position, "average");
         values.addView(text(lotText(position.optInt("lots")) + " · Avg " + (average == null ? "—" : money(average))
@@ -580,10 +616,12 @@ public final class MainActivity extends Activity {
         var actions = row();
         card.addView(actions, spaced(-1, 4));
         var add = button("Add Lots", true);
-        add.setContentDescription("Add Lots · " + positionName(position));
+        add.setContentDescription("Add Lots · " + positionName(position) + " · " + accountName(position));
+        action.setContentDescription((limit == null ? "Close · " : "Cancel limit · ")
+                + positionName(position) + " · " + accountName(position));
         add.setEnabled(canSubmit() && limit == null && addTicket != null && addTicket.optBoolean("ready")
                 && addTicket.optLong("revision") == position.optLong("revision"));
-        add.setOnClickListener(view -> buyTicket(addTicket, false));
+        add.setOnClickListener(view -> buyTicket(addTicket, false, position.optLong("brokerAccountId")));
         actions.addView(add, new LinearLayout.LayoutParams(0, -2, 1));
         var closeParams = new LinearLayout.LayoutParams(0, -2, 1);
         closeParams.setMarginStart(dp(8));
@@ -666,6 +704,7 @@ public final class MainActivity extends Activity {
             bold(pnl);
             setPnl(pnl, number(position, "pnl"));
             title.addView(pnl);
+            card.addView(text(accountName(position), 12, MUTED));
             card.addView(text(lotText(position.optInt("lots")) + " closed · Avg entry " + money(position.optDouble("entry"))
                     + " · Avg exit " + money(position.optDouble("exit")), 12, MUTED));
         }
@@ -673,7 +712,7 @@ public final class MainActivity extends Activity {
 
     private void showClose(JSONObject position) {
         Double cmp = number(position, "cmp");
-        var summary = positionName(position) + "\n" + lotText(position.optInt("lots"))
+        var summary = positionName(position) + "\n" + accountName(position) + "\n" + lotText(position.optInt("lots"))
                 + " to sell · Option CMP " + (cmp == null ? "—" : money(cmp));
         new AlertDialog.Builder(this)
                 .setTitle("Close position").setMessage(summary)
@@ -687,7 +726,7 @@ public final class MainActivity extends Activity {
         fields.setPadding(dp(20), 0, dp(20), 0);
         EditText price = field(fields, "Minimum sell price (₹)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         var dialog = new AlertDialog.Builder(this).setTitle("Sell " + lotText(position.optInt("lots")) + " · Limit")
-                .setMessage(positionName(position)).setView(fields)
+                .setMessage(positionName(position) + "\n" + accountName(position)).setView(fields)
                 .setPositiveButton("Place limit", null).setNegativeButton("Back", null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -710,6 +749,7 @@ public final class MainActivity extends Activity {
     private JSONObject closeBody(JSONObject position) {
         JSONObject body = object();
         put(body, "revision", position.optLong("revision"));
+        put(body, "brokerAccountId", position.optLong("brokerAccountId"));
         if (!position.isNull("limitId")) put(body, "limitId", position.optString("limitId"));
         return body;
     }
@@ -760,6 +800,7 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnect(String reason) {
+        selectedBuyAccount = 0;
         savedSignIn.clear();
         api = null;
         generation++;
@@ -878,6 +919,10 @@ public final class MainActivity extends Activity {
 
     private static String lotText(int lots) {
         return lots + (lots == 1 ? " lot" : " lots");
+    }
+
+    private static String accountName(JSONObject row) {
+        return row.optString("userLabel") + " · " + row.optString("brokerLabel");
     }
 
     private static String positionName(JSONObject position) {

@@ -196,6 +196,45 @@ class AppNgTradingTest {
     }
 
     @Test
+    void sameContractHasIndependentAccountFillsAddsAndExits() {
+        when(sources.isSourceEnabledForUser(2L, "app_ng")).thenReturn(true);
+        long firstAccount = credentials.findByAppUserId(1L).getFirst().getId();
+        long secondAccount = credentials.findByAppUserId(2L).getFirst().getId();
+        assertThatThrownBy(() -> trading.buy(buy(CALL_290, false, 0), true))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("Choose a Simulator account");
+        trading.buy(buy(CALL_290, false, 0), true, firstAccount);
+        tick(CALL_290, 15.2, 15.15, 15.25);
+        trading.buy(buy(CALL_290, false, 0), true, secondAccount);
+
+        var snapshot = trading.snapshot(FUTURE);
+        assertThat(snapshot.accountPositions()).extracting(AppNgTrading.AccountTicket::brokerAccountId)
+                .containsExactlyInAnyOrder(firstAccount, secondAccount);
+        var fills = trading.streamFills(FUTURE);
+        var first = fills.stream().filter(fill -> fill.brokerAccountId() == firstAccount).findFirst().orElseThrow();
+        var second = fills.stream().filter(fill -> fill.brokerAccountId() == secondAccount).findFirst().orElseThrow();
+        assertThat(first.actualEntryPrice()).isEqualTo(14.25);
+        assertThat(second.actualEntryPrice()).isEqualTo(15.25);
+        assertThatThrownBy(() -> trading.buy(buy(CALL_290, true, second.id()), false, firstAccount))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("Position changed");
+        trading.buy(buy(CALL_290, true, first.id()), false, firstAccount);
+        long anchor = open().stream().filter(fill -> fill.getBrokerCredentialsId().equals(firstAccount))
+                .mapToLong(TriggeredTradeSetupEntity::getId).max().orElseThrow();
+        assertThatThrownBy(() -> trading.squareOff(anchor, UUID.randomUUID(), null, null, false, secondAccount))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("different Simulator account");
+        assertThatThrownBy(() -> trading.squareOff(anchor, UUID.randomUUID(), null, null, false))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("Choose a Simulator account");
+
+        UUID limit = UUID.randomUUID();
+        trading.squareOff(anchor, limit, 16.0, null, false, firstAccount);
+        assertThat(open()).filteredOn(fill -> fill.getBrokerCredentialsId().equals(firstAccount))
+                .hasSize(2).allMatch(fill -> limit.equals(fill.getAppNgLimitId()));
+        assertThat(trades.findById(second.id()).orElseThrow().getAppNgLimitId()).isNull();
+        trading.squareOff(anchor, UUID.randomUUID(), null, limit, true, firstAccount);
+        trading.squareOff(anchor, UUID.randomUUID(), null, null, false, firstAccount);
+        assertThat(onlyPosition().getId()).isEqualTo(second.id());
+    }
+
+    @Test
     void limitSurvivesAReadAndFillsOnlyWhenExecutableBidReachesTheLimit() {
         trading.buy(buy(CALL_290, false, 0));
         long held = onlyPosition().getId();

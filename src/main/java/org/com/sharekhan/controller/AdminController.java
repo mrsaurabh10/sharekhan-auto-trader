@@ -153,7 +153,8 @@ public class AdminController {
                                                 @RequestParam(required = false) UUID actionId,
                                                 @RequestParam(required = false) Integer optionId,
                                                 @RequestParam(defaultValue = "0") long revision,
-                                                @RequestParam(defaultValue = "false") boolean currentAtm) {
+                                                @RequestParam(defaultValue = "false") boolean currentAtm,
+                                                @RequestParam(required = false) Long brokerAccountId) {
         if (AppNgTrading.owns(request.getSource())) {
             if (appNg == null || actionId == null || optionId == null || request.getSpotScripCode() == null
                     || request.getQuantity() == null) {
@@ -162,6 +163,7 @@ public class AdminController {
             try {
                 var order = new AppNgTrading.Buy(actionId, request.getSpotScripCode(),
                         optionId, request.getOptionType(), request.getQuantity(), revision > 0, revision);
+                if (brokerAccountId != null) return ResponseEntity.ok(appNg.buy(order, currentAtm, brokerAccountId));
                 return ResponseEntity.ok(currentAtm ? appNg.buy(order, true) : appNg.buy(order));
             } catch (ResponseStatusException rejected) {
                 return ResponseEntity.status(rejected.getStatusCode()).body(Map.of("message", rejected.getReason()));

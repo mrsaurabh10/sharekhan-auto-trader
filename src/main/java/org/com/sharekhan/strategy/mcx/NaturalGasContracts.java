@@ -10,7 +10,10 @@ public final class NaturalGasContracts {
     public record Pair(ScriptMasterEntity future, LocalDate optionExpiry) { }
     private NaturalGasContracts() { }
     public static LocalDate expiry(ScriptMasterEntity row) {
-        try {return LocalDate.parse(row.getExpiry(),FORMAT);}catch(RuntimeException invalid){return null;}
+        return row == null ? null : expiry(row.getExpiry());
+    }
+    public static LocalDate expiry(String value) {
+        try {return LocalDate.parse(value,FORMAT);}catch(RuntimeException invalid){return null;}
     }
     private static boolean base(ScriptMasterEntity r){return r!=null && "MX".equalsIgnoreCase(r.getExchange()) && "NATURALGAS".equalsIgnoreCase(r.getTradingSymbol()) && expiry(r)!=null;}
     public static Pair resolve(List<ScriptMasterEntity> rows,LocalDate today) {
