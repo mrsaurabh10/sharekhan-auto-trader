@@ -235,6 +235,33 @@ class AppNgTradingTest {
     }
 
     @Test
+    void quickAtmBuysForEveryEligibleSubscriberWhetherTheyHoldTheStrikeOrNot() {
+        when(sources.isSourceEnabledForUser(2L, "app_ng")).thenReturn(true);
+        long firstAccount = credentials.findByAppUserId(1L).getFirst().getId();
+        trading.buy(buy(CALL_290, false, 0), true, firstAccount);
+        tick(CALL_290, 15.2, 15.15, 15.25);
+        var quick = buy(CALL_290, false, 0);
+        assertThat(trading.snapshot(FUTURE).subscriberAtm().getFirst().ready()).isTrue();
+        assertThat(trading.buyForSubscribers(quick).message()).contains("2 Simulator accounts");
+        assertThat(trading.buyForSubscribers(quick).message()).contains("2 Simulator accounts");
+        assertThat(open()).hasSize(3);
+        assertThat(open()).filteredOn(fill -> fill.getAppUserId() == 1L).hasSize(2);
+        assertThat(open()).filteredOn(fill -> fill.getAppUserId() == 2L).hasSize(1);
+        assertThat(open()).allMatch(fill -> fill.getAppUserId() == 1L || fill.getAppUserId() == 2L);
+
+        long anchor = open().stream().filter(fill -> fill.getBrokerCredentialsId().equals(firstAccount))
+                .mapToLong(TriggeredTradeSetupEntity::getId).max().orElseThrow();
+        trading.squareOff(anchor, UUID.randomUUID(), 16.0, null, false, firstAccount);
+        assertThat(trading.snapshot(FUTURE).subscriberAtm().getFirst().ready()).isFalse();
+        assertThatThrownBy(() -> trading.buyForSubscribers(buy(CALL_290, false, 0)))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("working exit");
+        assertThat(open()).hasSize(3);
+        tick(FUTURE, 298.2, 298.15, 298.25);
+        assertThat(trading.buyForSubscribers(buy(CALL_300, false, 0)).message()).contains("2 Simulator accounts");
+        assertThat(open()).filteredOn(fill -> fill.getScripCode() == CALL_300).hasSize(2);
+    }
+
+    @Test
     void limitSurvivesAReadAndFillsOnlyWhenExecutableBidReachesTheLimit() {
         trading.buy(buy(CALL_290, false, 0));
         long held = onlyPosition().getId();

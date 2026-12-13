@@ -88,8 +88,6 @@ public final class MainActivity extends Activity {
     private TextView positionCount;
     private Button ce;
     private Button pe;
-    private Button buyAccount;
-    private long selectedBuyAccount;
     private Button retry;
     private Button fiveMinutes;
     private Button fifteenMinutes;
@@ -318,7 +316,7 @@ public final class MainActivity extends Activity {
         atm = text("Waiting for ATM strikes", 12, MUTED);
         ticketLabels.addView(quick);
         ticketLabels.addView(atm);
-        ticketHeader.addView(text("Lots", 13, MUTED));
+        ticketHeader.addView(text("Lots per account", 13, MUTED));
         lots = new Spinner(this);
         var lotAdapter = new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, new String[]{"1", "2", "3"}) {
             @Override
@@ -334,9 +332,6 @@ public final class MainActivity extends Activity {
         lots.setAdapter(lotAdapter);
         lots.setContentDescription("Lots per buy");
         ticketHeader.addView(lots, new LinearLayout.LayoutParams(dp(64), dp(48)));
-        buyAccount = button("Choose Simulator account", false);
-        ticket.addView(buyAccount, spaced(-1, 6));
-        buyAccount.setOnClickListener(view -> chooseBuyAccount(array(snapshot, "accounts")));
         var buttons = row();
         ticket.addView(buttons, spaced(-1, 6));
         ce = button("Buy ATM CE", true);
@@ -489,24 +484,19 @@ public final class MainActivity extends Activity {
         } else {
             atm.setText(R.string.waiting_atm);
         }
-        JSONArray accounts = array(snapshot, "accounts");
-        JSONObject chosenAccount = account(accounts, selectedBuyAccount);
-        if (chosenAccount == null && accounts.length() == 1) chosenAccount = accounts.optJSONObject(0);
-        if (snapshot != null) selectedBuyAccount = chosenAccount == null ? 0 : chosenAccount.optLong("brokerAccountId");
-        buyAccount.setText(chosenAccount == null ? "Choose Simulator account" : accountName(chosenAccount));
-        buyAccount.setEnabled(canSubmit() && accounts.length() > 1);
-        long selectedUser = chosenAccount == null ? 0 : chosenAccount.optLong("userId");
-        JSONArray accountAtm = array(snapshot, "accountAtm");
+        JSONArray subscriberAtm = array(snapshot, "subscriberAtm");
         JSONArray heldTickets = array(snapshot, "accountPositions");
-        boolean supportsPositionActions = snapshot != null && snapshot.has("accountPositions");
-        setTicket(ce, atmCe, accountTicket(accountAtm, selectedBuyAccount, selectedUser, atmCe), "CE");
-        setTicket(pe, atmPe, accountTicket(accountAtm, selectedBuyAccount, selectedUser, atmPe), "PE");
+        boolean supportsSubscriberBuy = snapshot != null && snapshot.has("subscriberAtm");
+        setTicket(ce, atmCe, side(subscriberAtm, "CE"), "CE");
+        setTicket(pe, atmPe, side(subscriberAtm, "PE"), "PE");
         String displayedMessage = message;
         if (submitting) displayedMessage = "Submitting to Simulator…";
+        if (displayedMessage.isEmpty() && supportsSubscriberBuy && snapshot.optInt("simulatorAccounts") > 0)
+            displayedMessage = "ATM buys go to all eligible Simulator subscribers.";
         if (displayedMessage.isEmpty() && snapshot != null && snapshot.optInt("simulatorAccounts") == 0) {
             displayedMessage = "No eligible Simulator account has app_ng enabled.";
         }
-        if (displayedMessage.isEmpty() && snapshot != null && !supportsPositionActions) {
+        if (displayedMessage.isEmpty() && snapshot != null && !supportsSubscriberBuy) {
             displayedMessage = "Waiting for the updated trading server.";
         }
         orderStatus.setText(displayedMessage);
@@ -533,23 +523,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void chooseBuyAccount(JSONArray accounts) {
-        String[] names = new String[accounts.length()];
-        for (int i = 0; i < names.length; i++) names[i] = accountName(accounts.optJSONObject(i));
-        new AlertDialog.Builder(this).setTitle("Simulator account for ATM buys").setItems(names, (dialog, which) -> {
-            selectedBuyAccount = accounts.optJSONObject(which).optLong("brokerAccountId");
-            render();
-        }).show();
-    }
-
-    private static JSONObject account(JSONArray accounts, long id) {
-        for (int i = 0; i < accounts.length(); i++) {
-            var account = accounts.optJSONObject(i);
-            if (account != null && account.optLong("brokerAccountId") == id) return account;
-        }
-        return null;
-    }
-
     private static JSONObject accountTicket(JSONArray tickets, long account, long user, JSONObject contract) {
         if (account <= 0 || contract == null) return null;
         for (int i = 0; i < tickets.length(); i++) {
@@ -570,12 +543,11 @@ public final class MainActivity extends Activity {
         }
         button.setText(label);
         button.setEnabled(canSubmit() && ticket != null && ticket.optBoolean("ready"));
-        long account = selectedBuyAccount;
-        button.setOnClickListener(view -> buyTicket(ticket, true, account));
+        button.setOnClickListener(view -> buyTicket(ticket, true, 0));
     }
 
     private void buyTicket(JSONObject ticket, boolean currentAtm, long account) {
-        if (account <= 0 || ticket == null || !ticket.optBoolean("ready")) return;
+        if ((!currentAtm && account <= 0) || ticket == null || !ticket.optBoolean("ready")) return;
         JSONObject body = object();
         put(body, "futureId", futureId);
         put(body, "optionId", ticket.optInt("optionId"));
@@ -584,7 +556,8 @@ public final class MainActivity extends Activity {
         put(body, "expiry", ticket.optString("expiry"));
         put(body, "lots", lots.getSelectedItemPosition() + 1);
         put(body, "currentAtm", currentAtm);
-        put(body, "brokerAccountId", account);
+        if (currentAtm) put(body, "allSubscribers", true);
+        else put(body, "brokerAccountId", account);
         put(body, "revision", ticket.optLong("revision"));
         startAction("buy", body);
     }
@@ -800,7 +773,6 @@ public final class MainActivity extends Activity {
     }
 
     private void disconnect(String reason) {
-        selectedBuyAccount = 0;
         savedSignIn.clear();
         api = null;
         generation++;

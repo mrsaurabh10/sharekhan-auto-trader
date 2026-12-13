@@ -147,7 +147,7 @@ final class TradingApi {
         csrfValue = csrf.getString("token");
         String actionId = encode(order.getString("actionId"));
         long revision = order.getLong("revision");
-        long account = order.getLong("brokerAccountId");
+        long account = order.optLong("brokerAccountId");
         if ("buy".equals(action)) {
             var trigger = new JSONObject()
                     .put("source", SOURCE).put("instrument", "NATURALGAS").put("exchange", "MX")
@@ -156,7 +156,8 @@ final class TradingApi {
                     .put("optionType", order.getString("side")).put("strikePrice", order.getDouble("strike"))
                     .put("expiry", order.getString("expiry"));
             String path = "/admin/trigger-all?actionId=" + actionId + "&optionId=" + order.getInt("optionId")
-                    + "&revision=" + revision + "&brokerAccountId=" + account + "&currentAtm=" + order.optBoolean("currentAtm");
+                    + "&revision=" + revision + "&currentAtm=" + order.optBoolean("currentAtm");
+            path += order.optBoolean("allSubscribers") ? "&allSubscribers=true" : "&brokerAccountId=" + account;
             return new JSONObject(request("POST", path, trigger.toString(), "application/json", true)).getString("message");
         }
         String path = "/api/trades/square-off/" + revision + "?actionId=" + actionId + "&brokerAccountId=" + account;

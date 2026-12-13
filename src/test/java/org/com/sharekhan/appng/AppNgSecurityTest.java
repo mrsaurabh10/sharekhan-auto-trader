@@ -95,6 +95,18 @@ class AppNgSecurityTest {
     }
 
     @Test
+    void quickAtmUsesExplicitSubscriberRoute() throws Exception {
+        when(trading.buyForSubscribers(any())).thenReturn(new AppNgTrading.Result("ATM buy filled in 2 Simulator accounts"));
+        mvc.perform(post(TRIGGER + "&allSubscribers=true&currentAtm=true").with(user("operator").roles("ADMIN")).with(csrf())
+                        .contentType("application/json").content(BUY))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.message").value("ATM buy filled in 2 Simulator accounts"));
+        mvc.perform(post(TRIGGER + "&allSubscribers=true&currentAtm=true&brokerAccountId=42")
+                        .with(user("operator").roles("ADMIN")).with(csrf()).contentType("application/json").content(BUY))
+                .andExpect(status().isBadRequest());
+        verify(trading).buyForSubscribers(new AppNgTrading.Buy(UUID.fromString(ID), 1, 2, "CE", 1, false, 0));
+    }
+
+    @Test
     void existingSignedInTriggerAndSquareOffDispatchAppNgAndPreserveSharekhanRouting() throws Exception {
         when(trading.buy(any())).thenThrow(new ResponseStatusException(CONFLICT, "ATM moved. Review the updated strike."));
         mvc.perform(post(TRIGGER).with(user("operator").roles("ADMIN")).with(csrf())
