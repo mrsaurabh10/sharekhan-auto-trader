@@ -128,7 +128,7 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
     }
 
     private String orderToken(TriggeredTradeSetupEntity trade, BrokerContext context) {
-        if(org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource())) {
+        if (requiresScopedSession(trade)) {
             var scoped=tokenStoreService.getSavedTokenInfoForBrokerCredentials(Broker.SHAREKHAN,context.getBrokerCredentialsId());
             return scoped!=null && java.util.Objects.equals(scoped.getAppUserId(),trade.getAppUserId())
                     && java.util.Objects.equals(scoped.getCustomerId(),context.getCustomerId()) ? scoped.getToken() : null;
@@ -250,8 +250,8 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
         }
         try {
             String accessToken = orderToken(trade, context);
-            if (accessToken == null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource()))
-                throw new IllegalStateException("Covered call account session unavailable");
+            if (!StringUtils.hasText(accessToken) && requiresScopedSession(trade))
+                throw new IllegalStateException("Scoped Sharekhan account session unavailable");
             SharekhanConnect sharekhanConnect = createClient(context.getApiKey(), accessToken);
 
             newPrice = normaliseBigTradePlusPrice(newPrice, instrumentTickSize(trade.getScripCode(), trade.getExchange()));
@@ -310,8 +310,8 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
                                  String orderId) {
         try {
             String accessToken = orderToken(trade, context);
-            if (accessToken == null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource()))
-                throw new IllegalStateException("Covered call account session unavailable");
+            if (!StringUtils.hasText(accessToken) && requiresScopedSession(trade))
+                throw new IllegalStateException("Scoped Sharekhan account session unavailable");
             SharekhanConnect sharekhanConnect = createClient(context.getApiKey(), accessToken);
             ShareKhanOrderUtil.cancelOrder(sharekhanConnect, trade, orderId, context.getCustomerId(), context.getClientCode());
             log.info("🚫 Cancelled entry order {} for trade {}", orderId, trade.getId());
@@ -513,22 +513,20 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
                                                        Double triggerPrice) {
         boolean exitOrder = transactionType.equals(TradeSide.isShort(trade) ? "B" : "S");
         boolean covered = org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource());
+        boolean appNg = org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource());
+        var now = java.time.LocalDateTime.now(orderClock);
+        if (appNg && (!"MX".equalsIgnoreCase(trade.getExchange())
+                || !org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(now)))
+            return rejected("app_ng orders require an open MCX session", price);
         if (TradeSide.isShort(trade) && !covered && (!Boolean.TRUE.equals(trade.getIntraday()) || !java.util.Set.of("NC", "BC").contains(trade.getExchange())))
             return rejected("Cash shorts must be intraday", price);
         if (!exitOrder && org.com.sharekhan.strategy.mcx.NaturalGasSession.owns(trade.getSource())
                 && !org.com.sharekhan.strategy.mcx.NaturalGasSession.entryAllowed(java.time.LocalDateTime.now(orderClock)))
             return rejected("MCX Natural Gas entry window has closed", price);
         try {
-            String accessToken;
-            if(covered){
-                var scoped=tokenStoreService.getSavedTokenInfoForBrokerCredentials(Broker.SHAREKHAN,context.getBrokerCredentialsId());
-                if(scoped==null || !java.util.Objects.equals(scoped.getAppUserId(),trade.getAppUserId()) || !java.util.Objects.equals(scoped.getCustomerId(),context.getCustomerId()))
-                    return rejected("Covered call account session unavailable",price);
-                accessToken=scoped.getToken();
-            } else {
-                accessToken=tokenStoreService.getAccessToken(Broker.SHAREKHAN,context.getCustomerId());
-                if(accessToken==null)accessToken=tokenStoreService.getAccessToken(Broker.SHAREKHAN);
-            }
+            String accessToken = orderToken(trade, context);
+            if (requiresScopedSession(trade) && !StringUtils.hasText(accessToken))
+                return rejected("Scoped Sharekhan account session unavailable", price);
             SharekhanConnect sharekhanConnect = createClient(context.getApiKey(), accessToken);
 
             BigDecimal tickSize = instrumentTickSize(trade.getScripCode(), trade.getExchange());
@@ -564,7 +562,7 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
             order.optionType = (trade.getOptionType() != null && !trade.getOptionType().isBlank()) ? trade.getOptionType() : null;
             order.expiry = (trade.getExpiry() != null && !trade.getExpiry().isBlank()) ? trade.getExpiry() : null;
             order.requestType = requestType;
-            order.afterHour = ShareKhanOrderUtil.isAfterHours(trade, java.time.LocalDateTime.now(orderClock)) ? "Y" : "N";
+            order.afterHour = ShareKhanOrderUtil.isAfterHours(trade, now) ? "Y" : "N";
             order.validity = "GFD";
             order.rmsCode = "ANY";
             order.disclosedQty = 0L;
@@ -587,7 +585,7 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
             // A lost exit acknowledgement is ambiguous delivery, never permission for another exit order.
             JSONObject response = null;
             String orderId = null;
-            final int maxAttempts = covered || exitOrder || TradeSide.isShort(trade) ? 1 : 3;
+            final int maxAttempts = appNg || covered || exitOrder || TradeSide.isShort(trade) ? 1 : 3;
             long[] backoffMs = new long[]{300L, 700L, 1500L};
             String stage = exitOrder
                     ? "EXIT"
@@ -596,16 +594,16 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
             for (int attempt = 1; attempt <= maxAttempts; attempt++) {
                 long attemptStartedAt = System.nanoTime();
                 try {
-                    log.info("{}_BROKER_ATTEMPT | tradeId={} | symbol={} | attempt={} | requestType={} | transactionType={} | attemptedPrice={} | triggerPrice={}",
-                            stage, trade.getId(), trade.getSymbol(), attempt, requestType, transactionType, price, order.triggerPrice);
+                    log.info("{}_BROKER_ATTEMPT | tradeId={} | symbol={} | attempt={} | requestType={} | transactionType={} | attemptedPrice={} | triggerPrice={} | afterHour={}",
+                            stage, trade.getId(), trade.getSymbol(), attempt, requestType, transactionType, price, order.triggerPrice, order.afterHour);
                     response = SharekhanConsoleSilencer.call(() -> sharekhanConnect.placeOrder(order));
                 } catch (Exception e) {
                     log.warn("{}_BROKER_ATTEMPT_FAILED | tradeId={} | attempt={} | attemptedPrice={} | triggerPrice={} | elapsedMs={} | reason={}",
                             stage, trade.getId(), attempt, price, order.triggerPrice, elapsedMillis(attemptStartedAt), e.getMessage());
                 }
 
-                if (response != null && response.has("data")) {
-                    JSONObject d = response.getJSONObject("data");
+                JSONObject d = response == null ? null : response.optJSONObject("data");
+                if (d != null) {
                     String respOrderId = d.optString("orderId", d.optString("orsOrderId", null));
                     if (isUsableOrderId(respOrderId)) {
                         orderId = respOrderId;
@@ -625,6 +623,14 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
             }
 
             if (orderId == null) {
+                if (appNg) {
+                    log.warn("APP_NG_SHAREKHAN_NO_ORDER_ID | requestId={} | tradeId={} | response={}", trade.getTriggerRequestId(), trade.getId(),
+                            safeBracketLog(response == null ? null : response.toString(), accessToken, context.getApiKey(),
+                                    context.getClientCode(), String.valueOf(context.getCustomerId())));
+                    if (exitOrder) return unknownExit(unknownHandle, price);
+                    return appNgMissingOrderId(response, price, accessToken, context.getApiKey(),
+                            context.getClientCode(), String.valueOf(context.getCustomerId()));
+                }
                 if(exitOrder)return unknownExit(unknownHandle,price);
                 String reason = "Broker did not return orderId after retries";
                 if (response != null) {
@@ -686,6 +692,34 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
                     .status("Rejected")
                     .build();
         }
+    }
+
+    private static boolean requiresScopedSession(TriggeredTradeSetupEntity trade) {
+        return org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource())
+                || org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource());
+    }
+
+    private static OrderPlacementResult appNgMissingOrderId(JSONObject response, double price, String... secrets) {
+        var data = response == null ? null : response.optJSONObject("data");
+        int status = response == null ? 0 : response.optInt("status");
+        String orderStatus = data == null ? "" : data.optString("orderStatus");
+        String detail = data == null ? "" : data.optString("rejectReason", data.optString("errormsg", ""));
+        if (!StringUtils.hasText(detail) && response != null) detail = response.optString("errormsg", response.optString("message"));
+        if (orderStatus.toLowerCase(java.util.Locale.ROOT).contains("reject")
+                || (Set.of(400, 401, 403, 422).contains(status) && StringUtils.hasText(detail)
+                    && !"Failed To Place Order".equalsIgnoreCase(detail.trim()))) {
+            String safe = detail.replaceAll("[\r\n\t]+", " ").strip();
+            for (String secret : secrets) {
+                if (StringUtils.hasText(secret) && secret.length() > 3) safe = safe.replace(secret, "[redacted]");
+            }
+            if (safe.length() > 190) safe = safe.substring(0, 190);
+            return OrderPlacementResult.builder().success(false).status("Rejected").attemptedPrice(price)
+                    .rejectionReason(safe.isBlank() ? "Sharekhan rejected the order" : safe)
+                    .definitiveBrokerRejection(true).build();
+        }
+        return OrderPlacementResult.builder().success(false).status("Pending").attemptedPrice(price)
+                .reconciliationRequired(true)
+                .rejectionReason("Sharekhan returned no order ID; review the broker order book before resubmitting.").build();
     }
 
     private static OrderPlacementResult unknownExit(String handle,double price) {

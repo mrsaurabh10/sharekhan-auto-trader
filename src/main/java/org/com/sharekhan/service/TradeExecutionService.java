@@ -2647,6 +2647,11 @@ public class TradeExecutionService {
 
             OrderPlacementResult result = attemptEntryPlacement(trigger, ltp, ctx, brokerService, chaseEntryUntilExecuted);
 
+            if (result.isReconciliationRequired() && org.com.sharekhan.appng.AppNgTrading.owns(trigger.getSource())) {
+                log.warn("APP_NG_ENTRY_RECONCILIATION_REQUIRED | requestId={} | broker={}",
+                        trigger.getTriggerRequestId(), ctx.getBrokerName());
+                return null;
+            }
             if (!result.isSuccess()) {
                 TradeEventLogger.logOrderRejected("ENTRY", trigger, result.getRejectionReason(), ltp, result.getAttemptedPrice());
                 log.error("❌ Place order failed for trigger {}. Reason: {}", triggerLogId(trigger), result.getRejectionReason());

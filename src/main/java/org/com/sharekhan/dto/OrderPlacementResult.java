@@ -12,6 +12,7 @@ public class OrderPlacementResult {
     private String rejectionReason;
     // An explicit broker refusal, distinct from local validation or an unknown delivery outcome.
     private boolean definitiveBrokerRejection;
+    private boolean reconciliationRequired;
     private Double attemptedPrice;
     private Double executedPrice;
     private Long executedQuantity;

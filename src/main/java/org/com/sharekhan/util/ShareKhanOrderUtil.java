@@ -8,6 +8,7 @@ import org.com.sharekhan.enums.TriggeredTradeStatus;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Locale;
@@ -54,8 +55,11 @@ public class ShareKhanOrderUtil {
     }
 
     public static boolean isAfterHours() {
-        LocalTime now = LocalTime.now(ZoneId.of("Asia/Kolkata"));
-        // 6 PM to 9 PM
+        return isAfterHours(LocalTime.now(ZoneId.of("Asia/Kolkata")));
+    }
+
+    private static boolean isAfterHours(LocalTime now) {
+        // 5 PM to 9 PM
         boolean evening = !now.isBefore(LocalTime.of(17, 0)) && !now.isAfter(LocalTime.of(21, 0));
         // 11 PM to 8:58 AM
         boolean night = !now.isBefore(LocalTime.of(23, 0));
@@ -69,13 +73,18 @@ public class ShareKhanOrderUtil {
         return isAfterHours(trade, java.time.LocalDateTime.now(ZoneId.of("Asia/Kolkata")));
     }
 
-    public static boolean isAfterHours(TriggeredTradeSetupEntity trade, java.time.LocalDateTime now) {
+    public static boolean isAfterHours(TriggeredTradeSetupEntity trade, LocalDateTime now) {
+        if (trade != null && org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource())) {
+            if (!"MX".equalsIgnoreCase(trade.getExchange()) || !org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(now))
+                throw new IllegalStateException("app_ng orders require an open MCX session");
+            return false;
+        }
         if (trade != null && org.com.sharekhan.strategy.mcx.NaturalGasSession.owns(trade.getSource())) {
             if (!"MX".equalsIgnoreCase(trade.getExchange()) || !org.com.sharekhan.strategy.mcx.NaturalGasSession.marketOpen(now))
                 throw new IllegalStateException("Natural Gas orders require the 09:00-23:30 IST MCX session");
             return false;
         }
-        return isAfterHours();
+        return isAfterHours(now.toLocalTime());
     }
 
     public static JSONObject modifyOrder(SharekhanConnect sharekhanConnect,

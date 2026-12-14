@@ -6,6 +6,9 @@ import org.json.JSONObject;
 import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.any;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
@@ -342,6 +345,82 @@ class SharekhanBrokerServiceTest {
         assertThat(org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade,day.atTime(23,20))).isFalse();
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,()->org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade,day.atTime(23,30)));
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,()->org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade,day.atTime(8,59)));
+    }
+
+    @Test void appNgPlacesRegularMcxOrderAtTimeOfReportedFailure() throws Throwable {
+        var tokens = mock(org.com.sharekhan.auth.TokenStoreService.class);
+        var repository = mock(org.com.sharekhan.repository.ScriptMasterRepository.class);
+        var sdk = mock(com.sharekhan.SharekhanConnect.class);
+        var service = spy(new SharekhanBrokerService(tokens, repository));
+        var zone = java.time.ZoneId.of("Asia/Kolkata");
+        var at = java.time.LocalDateTime.of(2026, 12, 14, 18, 0, 38);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "orderClock",
+                java.time.Clock.fixed(at.atZone(zone).toInstant(), zone));
+        var trade = TriggeredTradeSetupEntity.builder().triggerRequestId(15944L).appUserId(1L).brokerCredentialsId(2L)
+                .scripCode(586589).symbol("NATURALGAS").exchange("MX").optionType("CE").strikePrice(360d)
+                .instrumentType("OS").expiry("23/12/2026").quantity(1250L).entryPrice(20.95).entryAction("BUY")
+                .source("app_ng").build();
+        var context = new BrokerContext(99L, "key", "CLIENT", "Sharekhan", 2L);
+        when(tokens.getSavedTokenInfoForBrokerCredentials(org.com.sharekhan.enums.Broker.SHAREKHAN, 2L))
+                .thenReturn(new org.com.sharekhan.auth.TokenStoreService.TokenInfo("scoped", "key", 99L, 1L, 2L));
+        when(repository.findById(586589)).thenReturn(java.util.Optional.of(org.com.sharekhan.entity.ScriptMasterEntity.builder()
+                .scripCode(586589).exchange("MX").tickSize(.05).build()));
+        doReturn(sdk).when(service).createClient("key", "scoped");
+        when(sdk.placeOrder(any())).thenReturn(new JSONObject().put("data", new JSONObject().put("orderId", "MOCK-APP-NG")));
+
+        assertThat(service.placeOrder(trade, context, 20.95).getOrderId()).isEqualTo("MOCK-APP-NG");
+        var capture = org.mockito.ArgumentCaptor.forClass(com.sharekhan.model.OrderParams.class);
+        verify(sdk).placeOrder(capture.capture());
+        var order = capture.getValue();
+        assertThat(order.afterHour).isEqualTo("N");
+        assertThat(order.quantity).isEqualTo(1250L);
+        assertThat(order.instrumentType).isEqualTo("OS");
+        assertThat(order.price).isEqualTo("20.95");
+        verify(tokens, never()).getAccessToken(org.com.sharekhan.enums.Broker.SHAREKHAN);
+    }
+
+    @Test void appNgMissingOrderIdIsNotRetriedAndReportsAnExplicitRejection() throws Throwable {
+        var tokens = mock(org.com.sharekhan.auth.TokenStoreService.class);
+        var repository = mock(org.com.sharekhan.repository.ScriptMasterRepository.class);
+        var sdk = mock(com.sharekhan.SharekhanConnect.class);
+        var service = spy(new SharekhanBrokerService(tokens, repository));
+        var zone = java.time.ZoneId.of("Asia/Kolkata");
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "orderClock", java.time.Clock.fixed(
+                java.time.LocalDateTime.of(2026,12,14,18,0).atZone(zone).toInstant(), zone));
+        var trade = TriggeredTradeSetupEntity.builder().triggerRequestId(15944L).appUserId(1L).brokerCredentialsId(2L)
+                .scripCode(586589).symbol("NATURALGAS").exchange("MX").optionType("CE")
+                .quantity(1250L).entryAction("BUY").source("app_ng").build();
+        var context = new BrokerContext(99L, "KEY", "CLIENT", "Sharekhan", 2L);
+        when(tokens.getSavedTokenInfoForBrokerCredentials(org.com.sharekhan.enums.Broker.SHAREKHAN, 2L))
+                .thenReturn(new org.com.sharekhan.auth.TokenStoreService.TokenInfo("scoped", "KEY", 99L, 1L, 2L));
+        when(repository.findById(586589)).thenReturn(java.util.Optional.of(org.com.sharekhan.entity.ScriptMasterEntity.builder()
+                .scripCode(586589).exchange("MX").tickSize(.05).build()));
+        doReturn(sdk).when(service).createClient("KEY", "scoped");
+        when(sdk.placeOrder(any())).thenReturn(
+                new JSONObject().put("status", 500).put("message", "Failed To Place Order").put("data", "no_records"),
+                new JSONObject().put("status", 400).put("message", "Failed To Place Order")
+                        .put("data", new JSONObject().put("errormsg", "After-hour flag invalid")));
+
+        assertThat(service.placeOrder(trade, context, 20.95).isReconciliationRequired()).isTrue();
+        verify(sdk, times(1)).placeOrder(any());
+        var rejected = service.placeOrder(trade, context, 20.95);
+        assertThat(rejected.isDefinitiveBrokerRejection()).isTrue();
+        assertThat(rejected.getRejectionReason()).isEqualTo("After-hour flag invalid");
+        verify(sdk, times(2)).placeOrder(any());
+    }
+
+    @Test void appNgUsesSeasonalSessionAndRejectsOutsideIt() {
+        var trade = TriggeredTradeSetupEntity.builder().exchange("MX").source("app_ng").build();
+        var winter = java.time.LocalDate.of(2026, 12, 14);
+        var summer = java.time.LocalDate.of(2026, 7, 6);
+        assertThat(org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade, winter.atTime(23, 54))).isFalse();
+        assertThat(org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade, summer.atTime(23, 29))).isFalse();
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade, winter.atTime(23, 55)));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(trade, summer.atTime(23, 30)));
+        assertThat(org.com.sharekhan.util.ShareKhanOrderUtil.isAfterHours(
+                TriggeredTradeSetupEntity.builder().exchange("NC").build(), winter.atTime(18, 0))).isTrue();
     }
 
     @Test void coveredCallUsesScopedSessionAndInvestmentForSellAndBuyback() throws Throwable {

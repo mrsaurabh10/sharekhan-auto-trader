@@ -93,7 +93,10 @@ class AppNgBrokerOrders {
                     .lots(request.getLots()).originalLots(request.getLots()).quantity(request.getQuantity())
                     .entryPrice(request.getEntryPrice()).intraday(false).tslEnabled(false).useSpotForEntry(false).build();
             var result = execution.execute(trade, request.getEntryPrice(), now);
-            if (result != null && result.getStatus() == REJECTED) {
+            if (result == null) {
+                requests.claimIfStatusEqualsWithOutcome(id, ENTRY_SUBMITTING.name(), ENTRY_SUBMITTING.name(),
+                        "APP_NG_ENTRY_RECONCILIATION_REQUIRED", "Broker confirmation unavailable; this request will not be replayed.");
+            } else if (result.getStatus() == REJECTED) {
                 execution.syncLinkedEntryRequestStatus(result, REJECTED);
             }
         } catch (Exception failed) {
