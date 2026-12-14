@@ -57,7 +57,7 @@ final class ClosedPositions extends SQLiteOpenHelper {
                 long userId = row.optLong("appUserId");
                 long brokerId = row.optLong("brokerCredentialsId");
                 if (userId <= 0 || brokerId <= 0 || !exitedAt.startsWith(day + "T") || !"app_ng".equalsIgnoreCase(row.optString("source"))
-                        || !row.optBoolean("simulator") || !"MX".equalsIgnoreCase(row.optString("exchange"))
+                        || !"MX".equalsIgnoreCase(row.optString("exchange"))
                         || !"NATURALGAS".equalsIgnoreCase(row.optString("symbol"))
                         || row.optInt("scripCode") <= 0 || row.optLong("quantity") <= 0
                         || row.isNull("actualEntryPrice") || row.isNull("exitPrice")) continue;
@@ -69,7 +69,7 @@ final class ClosedPositions extends SQLiteOpenHelper {
                 values.put("owner_id", userId);
                 values.put("broker_id", brokerId);
                 values.put("owner_label", row.optString("userLabel", "User #" + userId));
-                values.put("broker_label", row.optString("brokerName", "Simulator") + " #" + brokerId);
+                values.put("broker_label", row.optString("brokerName", "Broker") + " #" + brokerId);
                 values.put("option_id", row.getInt("scripCode"));
                 values.put("strike", row.getDouble("strikePrice"));
                 values.put("side", row.getString("optionType"));

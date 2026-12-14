@@ -84,6 +84,7 @@ public final class MainActivity extends Activity {
     private TextView priceStatus;
     private TextView atm;
     private TextView orderStatus;
+    private TextView brokerStatus;
     private TextView runningPnl;
     private TextView positionCount;
     private Button ce;
@@ -142,7 +143,7 @@ public final class MainActivity extends Activity {
 
     private void restoreSignIn(String token) {
         resetLayout();
-        header("Natural Gas Trader", "MCX  ·  SIMULATOR");
+        header("Natural Gas Trader", "MCX  ·  APP NG");
         var box = section();
         var status = text("Restoring your sign-in…", 15, MUTED);
         box.addView(status);
@@ -177,7 +178,7 @@ public final class MainActivity extends Activity {
 
     private void showLogin(String warning) {
         resetLayout();
-        header("Natural Gas Trader", "MCX  ·  SIMULATOR");
+        header("Natural Gas Trader", "MCX  ·  APP NG");
         var body = section();
         var intro = text("Sign in to trade", 18, INK);
         bold(intro);
@@ -232,7 +233,7 @@ public final class MainActivity extends Activity {
         futureId = 0;
         snapshot = null;
         resetLayout();
-        header("Natural Gas Trader", "MCX  ·  SIMULATOR");
+        header("Natural Gas Trader", "MCX  ·  APP NG");
         var box = section();
         var title = text("Select futures contract", 18, INK);
         bold(title);
@@ -272,7 +273,7 @@ public final class MainActivity extends Activity {
         fills = new JSONArray();
         message = "";
         resetLayout();
-        header("Natural Gas Futures", "MCX  ·  SIMULATOR");
+        header("Natural Gas Futures", "MCX  ·  APP NG");
         var contractButton = button("Futures expiry " + contract.optString("expiry") + "  ▾", false);
         content.addView(contractButton, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 0));
         contractButton.setOnClickListener(view -> showPicker());
@@ -344,6 +345,9 @@ public final class MainActivity extends Activity {
         buttons.addView(pe, putParams);
         orderStatus = text("Waiting for trading status…", 13, MUTED);
         ticket.addView(orderStatus, spaced(-1, 7));
+        brokerStatus = text("", 13, MUTED);
+        ticket.addView(brokerStatus, spaced(-1, 3));
+        brokerStatus.setVisibility(View.GONE);
         retry = button("Retry same order", false);
         retry.setVisibility(View.GONE);
         ticket.addView(retry, spaced(-1, 5));
@@ -486,21 +490,31 @@ public final class MainActivity extends Activity {
         }
         JSONArray subscriberAtm = array(snapshot, "subscriberAtm");
         JSONArray heldTickets = array(snapshot, "accountPositions");
-        boolean supportsSubscriberBuy = snapshot != null && snapshot.has("subscriberAtm");
-        setTicket(ce, atmCe, side(subscriberAtm, "CE"), "CE");
-        setTicket(pe, atmPe, side(subscriberAtm, "PE"), "PE");
+        boolean supportsSubscriberBuy = snapshot != null && snapshot.has("eligibleAccounts");
+        setTicket(ce, atmCe, supportsSubscriberBuy ? side(subscriberAtm, "CE") : null, "CE");
+        setTicket(pe, atmPe, supportsSubscriberBuy ? side(subscriberAtm, "PE") : null, "PE");
         String displayedMessage = message;
-        if (submitting) displayedMessage = "Submitting to Simulator…";
-        if (displayedMessage.isEmpty() && supportsSubscriberBuy && snapshot.optInt("simulatorAccounts") > 0)
-            displayedMessage = "ATM buys go to all eligible Simulator subscribers.";
-        if (displayedMessage.isEmpty() && snapshot != null && snapshot.optInt("simulatorAccounts") == 0) {
-            displayedMessage = "No eligible Simulator account has app_ng enabled.";
+        if (submitting) displayedMessage = "Submitting order…";
+        if (displayedMessage.isEmpty() && supportsSubscriberBuy && snapshot.optInt("eligibleAccounts") > 0)
+            displayedMessage = "ATM buys go to all eligible app_ng broker accounts.";
+        if (displayedMessage.isEmpty() && snapshot != null && snapshot.optInt("eligibleAccounts") == 0) {
+            displayedMessage = "No eligible MCX broker account has app_ng enabled.";
         }
         if (displayedMessage.isEmpty() && snapshot != null && !supportsSubscriberBuy) {
             displayedMessage = "Waiting for the updated trading server.";
         }
         orderStatus.setText(displayedMessage);
         orderStatus.setTextColor(messageIsError && !submitting ? RED : MUTED);
+        JSONArray brokerEntries = array(snapshot, "brokerEntries");
+        var lastBroker = brokerEntries.optJSONObject(0);
+        String brokerMessage = lastBroker == null ? "" : switch (lastBroker.optString("status")) {
+            case "ENTRY_SUBMITTING" -> lastBroker.optString("brokerLabel") + " · Awaiting broker confirmation";
+            case "REJECTED" -> lastBroker.optString("brokerLabel") + " · Latest entry rejected";
+            case "EXECUTED" -> lastBroker.optString("brokerLabel") + " · Latest entry filled";
+            default -> "";
+        };
+        brokerStatus.setText(brokerMessage);
+        brokerStatus.setVisibility(brokerMessage.isEmpty() ? View.GONE : View.VISIBLE);
         retry.setVisibility(pending != null && !submitting ? View.VISIBLE : View.GONE);
         lots.setEnabled(!submitting && pending == null);
 
@@ -585,13 +599,15 @@ public final class MainActivity extends Activity {
         setPnl(pnl, number(position, "pnl"));
         values.addView(pnl);
         Double limit = number(position, "workingLimit");
-        var action = button(limit == null ? "Close" : "Cancel limit", false);
+        boolean pendingExit = position.optBoolean("pendingExit");
+        boolean failedExit = position.optBoolean("failedExit");
+        String closeLabel = failedExit ? "Exit needs review" : pendingExit ? "Exit pending" : limit == null ? "Close" : "Cancel limit";
+        var action = button(closeLabel, false);
         var actions = row();
         card.addView(actions, spaced(-1, 4));
         var add = button("Add Lots", true);
         add.setContentDescription("Add Lots · " + positionName(position) + " · " + accountName(position));
-        action.setContentDescription((limit == null ? "Close · " : "Cancel limit · ")
-                + positionName(position) + " · " + accountName(position));
+        action.setContentDescription(closeLabel + " · " + positionName(position) + " · " + accountName(position));
         add.setEnabled(canSubmit() && limit == null && addTicket != null && addTicket.optBoolean("ready")
                 && addTicket.optLong("revision") == position.optLong("revision"));
         add.setOnClickListener(view -> buyTicket(addTicket, false, position.optLong("brokerAccountId")));
@@ -599,7 +615,7 @@ public final class MainActivity extends Activity {
         var closeParams = new LinearLayout.LayoutParams(0, -2, 1);
         closeParams.setMarginStart(dp(8));
         actions.addView(action, closeParams);
-        action.setEnabled(canSubmit());
+        action.setEnabled(canSubmit() && !pendingExit && !failedExit);
         if (limit != null) {
             card.addView(text("Sell limit working · " + money(limit), 13, BLUE));
             action.setOnClickListener(view -> startAction("cancel-limit", closeBody(position)));
@@ -689,7 +705,7 @@ public final class MainActivity extends Activity {
                 + " to sell · Option CMP " + (cmp == null ? "—" : money(cmp));
         new AlertDialog.Builder(this)
                 .setTitle("Close position").setMessage(summary)
-                .setPositiveButton("At CMP · Market", (dialog, which) -> startAction("close", closeBody(position)))
+                .setPositiveButton("Sell at current bid", (dialog, which) -> startAction("close", closeBody(position)))
                 .setNeutralButton("Limit", (dialog, which) -> showLimit(position))
                 .setNegativeButton("Back", null).show();
     }

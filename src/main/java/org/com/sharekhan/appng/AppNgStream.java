@@ -165,7 +165,7 @@ public class AppNgStream extends TextWebSocketHandler {
         clients.values().forEach(client -> client.quote(quote.scripCode()));
     }
 
-    @TransactionalEventListener
+    @TransactionalEventListener(fallbackExecution = true)
     public void positionsChanged(PositionChanged ignored) {
         clients.values().forEach(client -> client.wake(false, true, false));
     }

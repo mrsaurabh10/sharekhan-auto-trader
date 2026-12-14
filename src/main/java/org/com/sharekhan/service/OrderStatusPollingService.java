@@ -538,6 +538,7 @@ public class OrderStatusPollingService {
                         }
                         // Read back from DB to confirm persistence
                         reloaded = tradeRepo.findById(currentTrade.getId()).orElse(null);
+                        if (wasExitOrder) tradeExecutionService.notifyAppNgPositionChanged(reloaded);
                         if (reloaded == null) {
                             log.error("❌ Trade {} not found after save!", currentTrade.getId());
                         } else {

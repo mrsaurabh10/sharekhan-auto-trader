@@ -132,7 +132,7 @@ final class TradingApi {
         JSONArray executions = new JSONArray();
         int pages = 1;
         for (int page = 0; page < pages; page++) {
-            var result = new JSONObject(request("GET", "/api/orders/executed?scope=simulator&source=" + SOURCE
+            var result = new JSONObject(request("GET", "/api/orders/executed?scope=app-ng-subscribers&source=" + SOURCE
                     + "&status=" + status + filter + "&size=100&page=" + page, null, null, false));
             var rows = result.getJSONArray("content");
             for (int i = 0; i < rows.length(); i++) executions.put(rows.getJSONObject(i));
@@ -151,16 +151,16 @@ final class TradingApi {
         if ("buy".equals(action)) {
             var trigger = new JSONObject()
                     .put("source", SOURCE).put("instrument", "NATURALGAS").put("exchange", "MX")
-                    .put("brokerName", "Simulator").put("action", "BUY").put("quickTrade", true)
+                    .put("action", "BUY").put("quickTrade", true)
                     .put("spotScripCode", order.getInt("futureId")).put("quantity", order.getInt("lots"))
                     .put("optionType", order.getString("side")).put("strikePrice", order.getDouble("strike"))
                     .put("expiry", order.getString("expiry"));
-            String path = "/admin/trigger-all?actionId=" + actionId + "&optionId=" + order.getInt("optionId")
+            String path = "/admin/trigger-all?brokerRouting=true&actionId=" + actionId + "&optionId=" + order.getInt("optionId")
                     + "&revision=" + revision + "&currentAtm=" + order.optBoolean("currentAtm");
             path += order.optBoolean("allSubscribers") ? "&allSubscribers=true" : "&brokerAccountId=" + account;
             return new JSONObject(request("POST", path, trigger.toString(), "application/json", true)).getString("message");
         }
-        String path = "/api/trades/square-off/" + revision + "?actionId=" + actionId + "&brokerAccountId=" + account;
+        String path = "/api/trades/square-off/" + revision + "?brokerRouting=true&actionId=" + actionId + "&brokerAccountId=" + account;
         if ("cancel-limit".equals(action)) {
             path += "&cancelLimit=true&limitId=" + encode(order.getString("limitId"));
         } else if (!order.isNull("limit")) {

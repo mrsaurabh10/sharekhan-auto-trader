@@ -17,6 +17,14 @@ import java.time.LocalDateTime;
 
 @Repository
 public interface TriggerTradeRequestRepository extends JpaRepository<TriggerTradeRequestEntity, Long> {
+    java.util.List<TriggerTradeRequestEntity> findTop10BySourceAndSpotScripCodeAndCreatedAtGreaterThanEqualOrderByIdDesc(
+            String source, int futureId, java.time.LocalDateTime from);
+
+    java.util.List<TriggerTradeRequestEntity> findTop50BySourceAndStatusAndReasonOrderByIdAsc(
+            String source, TriggeredTradeStatus status, String reason);
+
+    java.util.List<TriggerTradeRequestEntity> findBySourceAndStatusIn(String source, java.util.List<TriggeredTradeStatus> statuses);
+
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from TriggerTradeRequestEntity r where r.id=:id")
     Optional<TriggerTradeRequestEntity> findByIdForReconciliation(@Param("id") Long id);
@@ -308,6 +316,14 @@ public interface TriggerTradeRequestRepository extends JpaRepository<TriggerTrad
                                        @Param("newStatus") String newStatus,
                                        @Param("reason") String reason,
                                        @Param("comment") String comment);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE trigger_trade_requests SET reason = :next
+            WHERE id = :id AND source = 'app_ng' AND status = 'ENTRY_SUBMITTING' AND reason = :expected
+            """, nativeQuery = true)
+    int claimAppNgSubmission(@Param("id") long id, @Param("expected") String expected, @Param("next") String next);
 
     /** Atomically permits exactly one gap-fill re-entry for the original trigger request. */
     @Modifying

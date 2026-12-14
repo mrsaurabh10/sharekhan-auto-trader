@@ -40,6 +40,9 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
     private java.time.Clock orderClock = java.time.Clock.system(java.time.ZoneId.of("Asia/Kolkata"));
 
     @Override
+    public boolean supportsMcxOptions() { return true; }
+
+    @Override
     public Broker getBroker() {
         return Broker.SHAREKHAN;
     }

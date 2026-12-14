@@ -98,6 +98,9 @@ public class SimulatorBrokerService implements ModifiableEntryBrokerService {
     }
 
     @Override
+    public boolean supportsMcxOptions() { return true; }
+
+    @Override
     public Broker getBroker() {
         return Broker.SIMULATOR;
     }

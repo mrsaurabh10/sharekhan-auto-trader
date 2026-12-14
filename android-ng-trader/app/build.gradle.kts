@@ -10,8 +10,8 @@ android {
         applicationId = "org.com.sharekhan.ng"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.2.6"
+        versionCode = 9
+        versionName = "0.2.7"
         buildConfigField("String", "SERVER_URL", "\"https://esophagus-steam-iodize.ngrok-free.dev\"")
     }
 

@@ -56,15 +56,18 @@ public class TradeExecutionController {
                                             @RequestParam(required = false) UUID actionId,
                                             @RequestParam(required = false) UUID limitId,
                                             @RequestParam(defaultValue = "false") boolean cancelLimit,
-                                            @RequestParam(required = false) Long brokerAccountId) {
-        if (actionId != null || limitId != null || cancelLimit || brokerAccountId != null) {
+                                            @RequestParam(required = false) Long brokerAccountId,
+                                            @RequestParam(defaultValue = "false") boolean brokerRouting) {
+        if (actionId != null || limitId != null || cancelLimit || brokerAccountId != null || brokerRouting) {
             if (!currentUserService.isAdmin()) {
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body("The app_ng pilot requires an administrator.");
             }
-            if (appNg == null || actionId == null || exitOrderStatus != null) {
+            if (appNg == null || actionId == null || exitOrderStatus != null || (brokerRouting && brokerAccountId == null)) {
                 return ResponseEntity.badRequest().body("The app_ng square-off requires an action ID.");
             }
             try {
+                if (brokerRouting)
+                    return ResponseEntity.ok(appNg.squareOff(id, actionId, price, limitId, cancelLimit, brokerAccountId, true).message());
                 var result = brokerAccountId == null ? appNg.squareOff(id, actionId, price, limitId, cancelLimit)
                         : appNg.squareOff(id, actionId, price, limitId, cancelLimit, brokerAccountId);
                 return ResponseEntity.ok(result.message());

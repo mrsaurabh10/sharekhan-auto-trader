@@ -71,6 +71,7 @@ class AppNgTradingTest {
     @Autowired SimulatorBrokerService simulator;
     @PersistenceContext EntityManager entityManager;
     @MockBean TradeExecutionService execution;
+    @MockBean BrokerServiceFactory brokers;
     private TradeExecutionService engine;
     @Autowired UserConfigService configs;
     @MockBean TradingMessageService sources;
@@ -82,6 +83,7 @@ class AppNgTradingTest {
 
     @BeforeEach
     void seed() {
+        when(brokers.getService("Simulator")).thenReturn(simulator);
         // Drive the actual shared execution engine against JPA and the real Simulator adapter.
         engine = new TradeExecutionService(trades, requests, mock(org.com.sharekhan.auth.TokenStoreService.class),
                 mock(org.com.sharekhan.cache.LtpCacheService.class), quotes,
@@ -98,6 +100,7 @@ class AppNgTradingTest {
             return null;
         }).when(execution).squareOff(any(TriggeredTradeSetupEntity.class), anyDouble(), anyString());
         trades.deleteAll();
+        requests.deleteAll();
         actions.deleteAll();
         scripts.deleteAll();
         credentials.deleteAll();
@@ -220,7 +223,7 @@ class AppNgTradingTest {
         long anchor = open().stream().filter(fill -> fill.getBrokerCredentialsId().equals(firstAccount))
                 .mapToLong(TriggeredTradeSetupEntity::getId).max().orElseThrow();
         assertThatThrownBy(() -> trading.squareOff(anchor, UUID.randomUUID(), null, null, false, secondAccount))
-                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("different Simulator account");
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("different broker account");
         assertThatThrownBy(() -> trading.squareOff(anchor, UUID.randomUUID(), null, null, false))
                 .isInstanceOf(ResponseStatusException.class).hasMessageContaining("Choose a Simulator account");
 
@@ -259,6 +262,48 @@ class AppNgTradingTest {
         tick(FUTURE, 298.2, 298.15, 298.25);
         assertThat(trading.buyForSubscribers(buy(CALL_300, false, 0)).message()).contains("2 Simulator accounts");
         assertThat(open()).filteredOn(fill -> fill.getScripCode() == CALL_300).hasSize(2);
+    }
+
+    @Test
+    void optInUsesAccountBrokerAndLiveAdmissionDoesNotClaimAFill() {
+        var liveAdapter = mock(org.com.sharekhan.service.broker.BrokerService.class);
+        when(liveAdapter.supportsMcxOptions()).thenReturn(true);
+        when(brokers.getService("Sharekhan")).thenReturn(liveAdapter);
+
+        var old = new AppNgTrading.Buy(UUID.randomUUID(), FUTURE, PUT_290, "PE", 1, false, 0);
+        assertThat(trading.buyForSubscribers(old).message()).contains("1 Simulator account");
+        assertThat(requests.findBySourceAndStatusIn("app_ng", List.of(TriggeredTradeStatus.ENTRY_SUBMITTING))).isEmpty();
+        trades.deleteAll();
+        var order = buy(CALL_290, false, 0);
+        assertThat(trading.snapshot(FUTURE).eligibleAccounts()).isEqualTo(2);
+        assertThat(trading.buyForSubscribers(order, true).message()).isEqualTo("1 live order queued · 1 Simulator fill");
+        assertThat(trading.buyForSubscribers(order, true).message()).contains("1 live order queued");
+        assertThat(onlyPosition().getAppUserId()).isEqualTo(1L);
+        var pending = requests.findBySourceAndStatusIn("app_ng", List.of(TriggeredTradeStatus.ENTRY_SUBMITTING));
+        assertThat(pending).singleElement().satisfies(req -> {
+            assertThat(req.getAppUserId()).isEqualTo(3L);
+            assertThat(req.getBrokerCredentialsId()).isEqualTo(credentials.findByAppUserId(3L).getFirst().getId());
+            assertThat(req.getScripCode()).isEqualTo(CALL_290);
+        });
+        var first = onlyPosition();
+        var secondAccount = credentials.findByAppUserId(3L).getFirst();
+        var live = trades.saveAndFlush(TriggeredTradeSetupEntity.builder()
+                .source("app_ng").status(TriggeredTradeStatus.EXECUTED).appUserId(3L)
+                .brokerCredentialsId(secondAccount.getId()).scripCode(CALL_290).spotScripCode(FUTURE)
+                .symbol("NATURALGAS").exchange("MX").strikePrice(290d).optionType("CE")
+                .quantity(1250L).lots(1).actualEntryPrice(14.25).build());
+        assertThatThrownBy(() -> trading.squareOff(live.getId(), UUID.randomUUID(), null, null, false, secondAccount.getId()))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("Update the app");
+        trading.squareOff(live.getId(), UUID.randomUUID(), null, null, false, secondAccount.getId(), true);
+        assertThat(trades.findById(live.getId()).orElseThrow().getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_TRIGGERED);
+        assertThat(trades.findById(first.getId()).orElseThrow().getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
+        var entries = engine.getRecentExecutionsForUser(null, List.of("EXECUTED", "EXIT_TRIGGERED"),
+                org.springframework.data.domain.PageRequest.of(0, 10), "app-ng-subscribers", "app_ng");
+        assertThat(entries.getContent()).extracting(TriggeredTradeSetupEntity::getId)
+                .containsExactlyInAnyOrder(first.getId(), live.getId());
+        assertThat(trading.snapshot(FUTURE).subscriberAtm().getFirst().ready()).isFalse();
+        assertThatThrownBy(() -> trading.buyForSubscribers(buy(CALL_290, false, 0), true))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("awaiting confirmation");
     }
 
     @Test

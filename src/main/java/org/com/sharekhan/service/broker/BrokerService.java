@@ -8,6 +8,8 @@ import org.com.sharekhan.enums.Broker;
 public interface BrokerService {
     Broker getBroker();
 
+    default boolean supportsMcxOptions() { return false; }
+
     /** Carry-forward option-short capability; checked before any basket leg is submitted. */
     default boolean supportsCarryOptionShorts() { return false; }
 

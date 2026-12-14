@@ -2860,6 +2860,7 @@ public class TradeExecutionService {
         stopEntryOrderChase(trade.getId());
         triggeredTradeRepo.save(trade);
         syncLinkedEntryRequestStatus(trade, TriggeredTradeStatus.REJECTED);
+        notifyAppNgPositionChanged(trade);
         releaseOptionFeedIfUnused(trade.getExchange(), trade.getScripCode());
 
         log.warn("❌ Order rejected for orderId {}", orderId);
@@ -2937,7 +2938,7 @@ public class TradeExecutionService {
         if (org.com.sharekhan.appng.AppNgTrading.owns(persisted.getSource())
                 && !(org.com.sharekhan.appng.AppNgTrading.MARKET_EXIT.equals(exitReason)
                 || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason))) {
-            throw new IllegalArgumentException("Use the app_ng square-off workflow for this Simulator trade.");
+            throw new IllegalArgumentException("Use the app_ng square-off workflow for this trade.");
         }
         if (coveredCallGuard != null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(persisted.getSource())) coveredCallGuard.exitAllowed(persisted);
 
@@ -3018,6 +3019,11 @@ public class TradeExecutionService {
         Double resolvedExitPrice = exitDiagnostics.recommendedLimit() != null
                 ? exitDiagnostics.recommendedLimit()
                 : sanitizedRequestedExitPrice;
+        if (org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason) && persisted.getAppNgLimitPrice() != null) {
+            resolvedExitPrice = persisted.getAppNgLimitPrice();
+        } else if (org.com.sharekhan.appng.AppNgTrading.MARKET_EXIT.equals(exitReason)) {
+            resolvedExitPrice = sanitizedRequestedExitPrice;
+        }
         resolvedExitPrice = sanitizeExitPriceCandidate(persisted, resolvedExitPrice, "SQUARE_OFF_RESOLVED");
         if (resolvedExitPrice == null) {
             log.warn("Square-off delayed for trade {} because resolved exit price is implausible. trigger={} requested={}",
@@ -3195,9 +3201,11 @@ public class TradeExecutionService {
             return brokerService.placeOrder(trigger,ctx,price);
         }
         if (org.com.sharekhan.appng.AppNgTrading.owns(trigger.getSource())) {
-            if (!(brokerService instanceof org.com.sharekhan.service.broker.SimulatorBrokerService)
-                    || trigger.getBrokerCredentialsId() == null || !trigger.getBrokerCredentialsId().equals(ctx.getBrokerCredentialsId())) {
-                throw new InvalidTradeRequestException("app_ng requires the selected Simulator credential");
+            if (!brokerService.supportsMcxOptions() || trigger.getBrokerCredentialsId() == null
+                    || !trigger.getBrokerCredentialsId().equals(ctx.getBrokerCredentialsId())
+                    || (!(brokerService instanceof org.com.sharekhan.service.broker.SimulatorBrokerService)
+                    && trigger.getTriggerRequestId() == null)) {
+                throw new InvalidTradeRequestException("app_ng requires the selected MCX broker credential");
             }
             return brokerService.placeOrder(trigger, ctx, ltp);
         }
@@ -4373,7 +4381,8 @@ public class TradeExecutionService {
         }
 
         TriggeredTradeSetupEntity latestTrade = triggeredTradeRepo.findById(trade.getId()).orElse(trade);
-        if (org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(latestTrade.getExitReason())) return;
+        if (org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(latestTrade.getExitReason())
+                || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(latestTrade.getExitReason())) return;
         if (latestTrade.getExitOrderId() == null || latestTrade.getExitOrderId().isBlank()) {
             return;
         }
@@ -4639,6 +4648,9 @@ public class TradeExecutionService {
     }
 
     private double applySpotTargetExitFloor(TriggeredTradeSetupEntity trade, double candidatePrice, String exitReason) {
+        if (org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource())
+                && org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(trade.getExitReason())
+                && trade.getAppNgLimitPrice() != null) return Math.max(candidatePrice, trade.getAppNgLimitPrice());
         if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.genericSource(trade.getSource()))return candidatePrice;
         if (trade.getExecutionSettings()!=null && Boolean.FALSE.equals(trade.getExecutionSettings().getRequireProfitableSpotTarget())) return candidatePrice;
         boolean targetExit = "TARGET_HIT".equalsIgnoreCase(exitReason)
@@ -4969,9 +4981,9 @@ public class TradeExecutionService {
             throw new IllegalStateException("No broker service found for: " + exitCtx.getBrokerName());
         }
         if (org.com.sharekhan.appng.AppNgTrading.owns(persisted.getSource())
-                && (!(brokerService instanceof org.com.sharekhan.service.broker.SimulatorBrokerService)
+                && (!brokerService.supportsMcxOptions() || persisted.getBrokerCredentialsId() == null
                 || !Objects.equals(persisted.getBrokerCredentialsId(), exitCtx.getBrokerCredentialsId()))) {
-            throw new IllegalStateException("app_ng requires the original Simulator credential");
+            throw new IllegalStateException("app_ng requires the original MCX broker credential");
         }
         // Keep subsequent polling pinned to the broker that accepted this exit.
         persisted.setBrokerCredentialsId(exitCtx.getBrokerCredentialsId());
@@ -5063,6 +5075,7 @@ public class TradeExecutionService {
                         charges != null ? charges.effectivePnl() : null);
                 if (updated == 1) {
                     TradeEventLogger.logOrderExecuted("EXIT", persisted, exitPriceVal, result.getStatus());
+                    notifyAppNgPositionChanged(persisted);
                     sendImmediateExitExecutedNotification(persisted);
                     brokerFundsMayBeReleased(persisted);
                     advanceStagedTargetStopsAfterTargetExit(persisted);
@@ -5266,7 +5279,14 @@ public class TradeExecutionService {
     }
 
 
+    public void notifyAppNgPositionChanged(TriggeredTradeSetupEntity trade) {
+        if (trade != null && org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource())) {
+            eventPublisher.publishEvent(new org.com.sharekhan.appng.AppNgStream.PositionChanged());
+        }
+    }
+
     public void handleEntryOrderExecution(TriggeredTradeSetupEntity trade) {
+        notifyAppNgPositionChanged(trade);
         syncLinkedEntryRequestStatus(trade, TriggeredTradeStatus.EXECUTED);
         refreshAtrLevelsAtConfirmedEntry(trade);
         try {
@@ -6554,7 +6574,9 @@ public class TradeExecutionService {
         if (source == null || source.isBlank()) {
             return getRecentExecutionsForUser(userId, statusList, pageable, scope);
         }
-        if (userId == null && !isSimulatorDashboardScope(scope)) {
+        boolean appNgScope = "app-ng-subscribers".equals(scope)
+                && org.com.sharekhan.appng.AppNgTrading.owns(source);
+        if (userId == null && !isSimulatorDashboardScope(scope) && !appNgScope) {
             return getRecentExecutionsForUser(userId, statusList, pageable, scope);
         }
 
@@ -6574,7 +6596,7 @@ public class TradeExecutionService {
             return Page.empty(pageable);
         }
 
-        String normalizedScope = isSimulatorDashboardScope(scope) ? "simulator"
+        String normalizedScope = appNgScope ? "app-ng-subscribers" : isSimulatorDashboardScope(scope) ? "simulator"
                 : isUserDashboardScope(scope) ? "user"
                 : isAllDashboardScope(scope) ? "all" : "own";
         return triggeredTradeRepo.findBySourceForDashboard(

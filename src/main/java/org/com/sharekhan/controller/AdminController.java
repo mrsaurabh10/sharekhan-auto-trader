@@ -155,7 +155,8 @@ public class AdminController {
                                                 @RequestParam(defaultValue = "0") long revision,
                                                 @RequestParam(defaultValue = "false") boolean currentAtm,
                                                 @RequestParam(required = false) Long brokerAccountId,
-                                                @RequestParam(defaultValue = "false") boolean allSubscribers) {
+                                                @RequestParam(defaultValue = "false") boolean allSubscribers,
+                                                @RequestParam(defaultValue = "false") boolean brokerRouting) {
         if (AppNgTrading.owns(request.getSource())) {
             if (appNg == null || actionId == null || optionId == null || request.getSpotScripCode() == null
                     || request.getQuantity() == null) {
@@ -167,7 +168,12 @@ public class AdminController {
                 if (allSubscribers) {
                     if (!currentAtm || brokerAccountId != null)
                         return ResponseEntity.badRequest().body(Map.of("message", "Subscriber buys require an ATM ticket without an account override."));
-                    return ResponseEntity.ok(appNg.buyForSubscribers(order));
+                    return ResponseEntity.ok(brokerRouting ? appNg.buyForSubscribers(order, true) : appNg.buyForSubscribers(order));
+                }
+                if (brokerRouting) {
+                    if (brokerAccountId == null)
+                        return ResponseEntity.badRequest().body(Map.of("message", "An explicit broker account is required."));
+                    return ResponseEntity.ok(appNg.buyForAccount(order, currentAtm, brokerAccountId, true));
                 }
                 if (brokerAccountId != null) return ResponseEntity.ok(appNg.buy(order, currentAtm, brokerAccountId));
                 return ResponseEntity.ok(currentAtm ? appNg.buy(order, true) : appNg.buy(order));

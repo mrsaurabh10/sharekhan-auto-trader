@@ -17,6 +17,9 @@ import java.time.LocalDateTime;
 
 @Repository
 public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTradeSetupEntity, Long> {
+    java.util.List<TriggeredTradeSetupEntity> findTop50BySourceAndStatusAndReasonOrderByIdAsc(
+            String source, TriggeredTradeStatus status, String reason);
+
     /** Include closed and partially filled/reconciled entries; an unfilled rejection consumes no setup. */
     @Query("""
         select t from TriggeredTradeSetupEntity t where t.appUserId=:user and t.brokerCredentialsId=:broker
@@ -280,7 +283,8 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                       AND t.status IN (:statuses)
                       AND (:filterExit = false OR (t.exited_at >= :exitStart AND t.exited_at < :exitEnd))
                       AND (
-                            (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
+                            (:scope = 'app-ng-subscribers' AND LOWER(TRIM(t.source)) = 'app_ng')
+                         OR (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
                          OR (:scope = 'user' AND t.app_user_id = :appUserId)
                          OR (:scope = 'all' AND (t.app_user_id = :appUserId OR LOWER(b.broker_name) = LOWER(:simulatorBrokerName)))
                          OR (:scope = 'own' AND t.app_user_id = :appUserId
@@ -297,7 +301,8 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                       AND t.status IN (:statuses)
                       AND (:filterExit = false OR (t.exited_at >= :exitStart AND t.exited_at < :exitEnd))
                       AND (
-                            (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
+                            (:scope = 'app-ng-subscribers' AND LOWER(TRIM(t.source)) = 'app_ng')
+                         OR (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
                          OR (:scope = 'user' AND t.app_user_id = :appUserId)
                          OR (:scope = 'all' AND (t.app_user_id = :appUserId OR LOWER(b.broker_name) = LOWER(:simulatorBrokerName)))
                          OR (:scope = 'own' AND t.app_user_id = :appUserId
@@ -401,6 +406,15 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                                @Param("forbid1") String forbid1,
                                @Param("forbid2") String forbid2,
                                @Param("forbid3") String forbid3);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE triggered_trade_setups SET reason = :next
+            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_TRIGGERED' AND reason = :expected
+              AND exit_order_id IS NULL
+            """, nativeQuery = true)
+    int claimAppNgExit(@Param("id") long id, @Param("expected") String expected, @Param("next") String next);
 
     // Stricter claim: only update status when current status equals expectedStatus. Returns 1 when transition succeeded.
     @Modifying

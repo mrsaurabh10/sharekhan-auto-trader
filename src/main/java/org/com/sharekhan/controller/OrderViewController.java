@@ -80,6 +80,9 @@ public class OrderViewController {
                 Sort.Order.desc("id")));
         Long scopedUserId = currentUserService.scopedUserId(userId);
         String orderScope = normalizeOrderScopeForSession(scope);
+        if ("app-ng-subscribers".equals(orderScope) && !org.com.sharekhan.appng.AppNgTrading.owns(source)) {
+            return ResponseEntity.badRequest().body(Map.of("message", "Subscriber history is scoped to app_ng."));
+        }
         if (exitedOn != null && (source == null || source.isBlank())) {
             return ResponseEntity.badRequest().body(Map.of("message", "A source is required when filtering by exit date."));
         }

@@ -76,6 +76,8 @@ final class Positions {
         private BigDecimal cost = BigDecimal.ZERO;
 
         private boolean costKnown = true;
+        private boolean pendingExit;
+        private boolean failedExit;
         private Instant observed;
         private BigDecimal cmp;
         private Double limit;
@@ -100,6 +102,9 @@ final class Positions {
                     cmp = price;
                 }
             }
+            String status = row.optString("status", "EXECUTED");
+            pendingExit |= "EXIT_TRIGGERED".equals(status) || "EXIT_ORDER_PLACED".equals(status);
+            failedExit |= "EXIT_FAILED".equals(status);
             if (!row.isNull("appNgLimitPrice")) {
                 limit = row.getDouble("appNgLimitPrice");
                 limitId = row.getString("appNgLimitId");
@@ -125,6 +130,7 @@ final class Positions {
                     .put("average", costKnown ? cost.divide(BigDecimal.valueOf(units), 8, RoundingMode.HALF_UP) : JSONObject.NULL)
                     .put("cmp", cmp == null ? JSONObject.NULL : cmp)
                     .put("pnl", pnl == null ? JSONObject.NULL : pnl).put("fresh", fresh(now))
+                    .put("pendingExit", pendingExit).put("failedExit", failedExit)
                     .put("workingLimit", limit == null ? JSONObject.NULL : limit)
                     .put("limitId", limitId == null ? JSONObject.NULL : limitId);
         }
