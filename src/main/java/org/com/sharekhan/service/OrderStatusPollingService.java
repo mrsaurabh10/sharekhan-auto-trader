@@ -751,7 +751,8 @@ public class OrderStatusPollingService {
                     || !"S".equalsIgnoreCase(row.optString("buySell"))
                     || row.optLong("orderQty", -1) != trade.getQuantity()) continue;
             String status = row.optString("orderStatus").strip().toUpperCase(java.util.Locale.ROOT);
-            if (java.util.Set.of("CANCELLED", "CANCELED", "FULLY CANCELLED", "REJECTED", "EXPIRED").contains(status)) {
+            if (java.util.Set.of("CANCELLED", "CANCELED", "FULLY CANCELLED", "EXCHANGE CANCELLED",
+                    "EXCHANGE CANCELED", "REJECTED", "EXCHANGE REJECTED", "EXPIRED").contains(status)) {
                 terminal = true;
                 terminalZeroFill |= filled == 0;
             }

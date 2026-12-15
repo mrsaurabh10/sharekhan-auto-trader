@@ -91,6 +91,18 @@ class OrderStatusPollingServiceSharekhanTargetTest {
     }
 
     @Test
+    void exchangeTerminalStatusesRequireExactZeroFill() {
+        for (String status : java.util.List.of("Exchange Cancelled", "Exchange Rejected")) {
+            assertThat(OrderStatusPollingService.sharekhanLimitInactivity(
+                    trade, history(status, "223232669", 0, 625), "223232669"))
+                    .isEqualTo(OrderStatusPollingService.LimitInactivity.ZERO_FILL);
+            assertThat(OrderStatusPollingService.sharekhanLimitInactivity(
+                    trade, history(status, "223232669", 125, 500), "223232669"))
+                    .isEqualTo(OrderStatusPollingService.LimitInactivity.REQUIRES_RECONCILIATION);
+        }
+    }
+
+    @Test
     void liveLimitKeepsMonitoringAfterCancelRejectionAndReleasesOnVerifiedCancellation() {
         trade.setSource("app_ng");
         trade.setStatus(TriggeredTradeStatus.EXIT_ORDER_PLACED);
