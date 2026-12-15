@@ -601,7 +601,15 @@ public final class MainActivity extends Activity {
         Double limit = number(position, "workingLimit");
         boolean pendingExit = position.optBoolean("pendingExit");
         boolean failedExit = position.optBoolean("failedExit");
-        String closeLabel = failedExit ? "Exit needs review" : pendingExit ? "Exit pending" : limit == null ? "Close" : "Cancel limit";
+        boolean brokerLimit = position.optBoolean("brokerLimit");
+        boolean canCancelBroker = position.optBoolean("brokerLimitCancellable");
+        boolean cancelPending = position.optBoolean("brokerCancelPending");
+        String closeLabel;
+        if (canCancelBroker) closeLabel = "Cancel Limit";
+        else if (failedExit) closeLabel = "Exit needs review";
+        else if (cancelPending) closeLabel = "Cancel pending";
+        else if (pendingExit) closeLabel = "Exit pending";
+        else closeLabel = limit == null ? "Close" : "Cancel limit";
         var action = button(closeLabel, false);
         var actions = row();
         card.addView(actions, spaced(-1, 4));
@@ -615,9 +623,18 @@ public final class MainActivity extends Activity {
         var closeParams = new LinearLayout.LayoutParams(0, -2, 1);
         closeParams.setMarginStart(dp(8));
         actions.addView(action, closeParams);
-        action.setEnabled(canSubmit() && !pendingExit && !failedExit);
+        action.setEnabled(canSubmit() && (canCancelBroker || (!pendingExit && !failedExit && !brokerLimit)));
         if (limit != null) {
-            card.addView(text("Sell limit working · " + money(limit), 13, BLUE));
+            String limitStatus = "Sell limit working";
+            if (brokerLimit) {
+                if (failedExit) limitStatus = "Sharekhan sell limit needs review";
+                else if (cancelPending) limitStatus = "Sharekhan cancellation pending";
+                else if (canCancelBroker) limitStatus = "Sharekhan sell limit working";
+                else limitStatus = "Awaiting Sharekhan order confirmation";
+            }
+            card.addView(text(limitStatus + " · " + money(limit), 13, BLUE));
+            String ids = position.optString("brokerLimitOrderIds");
+            if (!ids.isEmpty()) card.addView(text("Order " + ids, 12, MUTED));
             action.setOnClickListener(view -> startAction("cancel-limit", closeBody(position)));
         } else {
             action.setOnClickListener(view -> showClose(position));

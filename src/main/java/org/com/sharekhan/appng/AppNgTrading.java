@@ -53,6 +53,26 @@ public class AppNgTrading {
     public static final String SOURCE = "app_ng";
     public static final String MARKET_EXIT = "APP_NG_MARKET";
     public static final String LIMIT_EXIT = "APP_NG_LIMIT";
+    public static final String BROKER_LIMIT_EXIT = "APP_NG_SHAREKHAN_LIMIT";
+    public static final String CANCEL_QUEUED = "APP_NG_LIMIT_CANCEL_QUEUED";
+    public static final String CANCEL_SUBMITTED = "APP_NG_LIMIT_CANCEL_SUBMITTED";
+
+    public static boolean brokerLimit(TriggeredTradeSetupEntity leg) {
+        return owns(leg.getSource()) && BROKER_LIMIT_EXIT.equals(leg.getExitReason());
+    }
+
+    public static boolean confirmedBrokerOrderId(String id) {
+        return id != null && !id.isBlank() && !id.startsWith("SK-UNKNOWN-");
+    }
+
+    private static boolean cancelPending(TriggeredTradeSetupEntity leg) {
+        return CANCEL_QUEUED.equals(leg.getReason()) || CANCEL_SUBMITTED.equals(leg.getReason());
+    }
+
+    private static boolean canCancelBrokerLimit(TriggeredTradeSetupEntity leg) {
+        return brokerLimit(leg) && leg.getStatus() == EXIT_ORDER_PLACED
+                && confirmedBrokerOrderId(leg.getExitOrderId()) && !cancelPending(leg);
+    }
 
     private final AppNgMarket market;
     private final org.springframework.context.ApplicationEventPublisher events;
@@ -412,16 +432,20 @@ public class AppNgTrading {
 
     private Result close(Close order, Owner owner, Long requestedAccount) {
         return mutate(order.actionId(), order.futureId(), order.toString() + accountSuffix(requestedAccount), () -> {
-            var legs = requirePosition(order, owner, requestedAccount == null);
+            var legs = requirePosition(order, owner, requestedAccount == null, false);
             if (legs.stream().anyMatch(leg -> leg.getAppNgLimitPrice() != null))
                 throw conflict("Cancel the working limit before placing another exit.");
             if (order.limit() != null) {
                 var option = market.option(market.chain(), order.optionId());
                 validateLimit(order.limit(), option.getTickSize());
-                legs.forEach(leg -> {
+                var account = originalAccount(legs.getFirst());
+                boolean sharekhan = Broker.SHAREKHAN.getDisplayName().equalsIgnoreCase(account.getBrokerName());
+                for (var leg : legs) {
                     leg.setAppNgLimitPrice(order.limit());
                     leg.setAppNgLimitId(order.actionId());
-                });
+                    if (sharekhan) queueLiveExit(leg, BROKER_LIMIT_EXIT);
+                }
+                if (sharekhan) return "Sell limit queued for Sharekhan";
                 trades.saveAll(legs);
                 return "Sell limit working";
             }
@@ -434,7 +458,22 @@ public class AppNgTrading {
 
     private Result cancel(Close order, Owner owner, Long requestedAccount) {
         return mutate(order.actionId(), order.futureId(), "cancel:" + order + accountSuffix(requestedAccount), () -> {
-            var legs = requirePosition(order, owner, requestedAccount == null);
+            var legs = requirePosition(order, owner, requestedAccount == null, true);
+            if (legs.stream().anyMatch(AppNgTrading::brokerLimit)) {
+                var matching = legs.stream().filter(AppNgTrading::canCancelBrokerLimit)
+                        .filter(leg -> order.limitId() != null && order.limitId().equals(leg.getAppNgLimitId())).toList();
+                int queued = 0;
+                for (var leg : matching) {
+                    if (trades.queueAppNgLimitCancel(leg.getId(), leg.getExitOrderId(), order.limitId()) == 1) {
+                        events.publishEvent(new AppNgBrokerOrders.Cancel(leg.getId(), leg.getExitOrderId()));
+                        queued++;
+                    }
+                }
+                if (queued == 0) throw conflict("No confirmed Sharekhan order is available to cancel for this limit.");
+                return "Limit cancellation queued for Sharekhan";
+            }
+            if (legs.stream().anyMatch(leg -> leg.getStatus() != EXECUTED))
+                throw conflict("An exit on this account is awaiting confirmation or reconciliation.");
             if (order.limitId() == null || legs.stream().anyMatch(leg -> !order.limitId().equals(leg.getAppNgLimitId())))
                 throw conflict("The working limit changed. Review the position.");
             legs.forEach(leg -> {
@@ -450,7 +489,7 @@ public class AppNgTrading {
     public void checkLimits(int futureId) {
         scripts.lockByScripCode(futureId);
         for (var leg : openForFuture(futureId)) {
-            if (leg.getAppNgLimitPrice() == null) continue;
+            if (leg.getAppNgLimitPrice() == null || brokerLimit(leg)) continue;
             market.watch(leg.getScripCode());
             var book = market.book(leg.getScripCode());
             if (book.isPresent() && book.get().getBestBid() >= leg.getAppNgLimitPrice()) {
@@ -460,22 +499,29 @@ public class AppNgTrading {
         }
     }
 
-    private boolean requestExit(TriggeredTradeSetupEntity leg, double bid, String reason) {
-        var account = credentials.findById(leg.getBrokerCredentialsId())
+    private BrokerCredentialsEntity originalAccount(TriggeredTradeSetupEntity leg) {
+        return credentials.findById(leg.getBrokerCredentialsId())
                 .filter(candidate -> Objects.equals(candidate.getAppUserId(), leg.getAppUserId()))
                 .filter(candidate -> brokers.getService(candidate.getBrokerName()) != null)
                 .orElseThrow(() -> conflict("The original broker account is unavailable."));
-        if (!simulator(account)) {
-            leg.setStatus(EXIT_TRIGGERED);
-            leg.setExitReason(reason);
-            leg.setReason(AppNgBrokerOrders.QUEUED);
-            leg.setExitClaimedAt(LocalDateTime.now(MARKET_ZONE));
-            trades.saveAndFlush(leg);
-            events.publishEvent(new AppNgBrokerOrders.Exit(leg.getId()));
+    }
+
+    private boolean requestExit(TriggeredTradeSetupEntity leg, double bid, String reason) {
+        if (!simulator(originalAccount(leg))) {
+            queueLiveExit(leg, reason);
             return true;
         }
         fillSimulatorExit(leg, bid, reason);
         return false;
+    }
+
+    private void queueLiveExit(TriggeredTradeSetupEntity leg, String reason) {
+        leg.setStatus(EXIT_TRIGGERED);
+        leg.setExitReason(reason);
+        leg.setReason(AppNgBrokerOrders.QUEUED);
+        leg.setExitClaimedAt(LocalDateTime.now(MARKET_ZONE));
+        trades.saveAndFlush(leg);
+        events.publishEvent(new AppNgBrokerOrders.Exit(leg.getId()));
     }
 
     private void fillSimulatorExit(TriggeredTradeSetupEntity leg, double bid, String reason) {
@@ -510,7 +556,8 @@ public class AppNgTrading {
     record OpenFill(long id, long appUserId, long brokerAccountId, String userLabel, String brokerLabel, String status,
                     int scripCode, double strikePrice, String optionType,
                     String expiry, long quantity, int lots, Double actualEntryPrice,
-                    Double appNgLimitPrice, UUID appNgLimitId) {}
+                    Double appNgLimitPrice, UUID appNgLimitId, boolean brokerLimit,
+                    boolean brokerLimitCancellable, boolean brokerCancelPending, String brokerLimitOrderId) {}
 
     List<OpenFill> streamFills(int futureId) {
         var fills = visibleForFuture(futureId);
@@ -526,7 +573,9 @@ public class AppNgTrading {
                         accounts.getOrDefault(fill.getBrokerCredentialsId(), "Broker #" + fill.getBrokerCredentialsId()),
                         fill.getStatus().name(), fill.getScripCode(), fill.getStrikePrice(),
                         fill.getOptionType(), fill.getExpiry(), fill.getQuantity(), fill.getLots(),
-                        fill.getActualEntryPrice(), fill.getAppNgLimitPrice(), fill.getAppNgLimitId())).toList();
+                        fill.getActualEntryPrice(), fill.getAppNgLimitPrice(), fill.getAppNgLimitId(),
+                        brokerLimit(fill), canCancelBrokerLimit(fill), cancelPending(fill),
+                        brokerLimit(fill) && confirmedBrokerOrderId(fill.getExitOrderId()) ? fill.getExitOrderId() : null)).toList();
     }
 
     private static String accountSuffix(Long account) {
@@ -543,12 +592,12 @@ public class AppNgTrading {
                 .filter(leg -> Objects.equals(leg.getSpotScripCode(), futureId)).toList();
     }
 
-    private List<TriggeredTradeSetupEntity> requirePosition(Close order, Owner owner, boolean legacy) {
+    private List<TriggeredTradeSetupEntity> requirePosition(Close order, Owner owner, boolean legacy, boolean cancelling) {
         var contract = visibleForFuture(order.futureId()).stream().filter(leg -> leg.getScripCode() == order.optionId()).toList();
         if (legacy && contract.stream().anyMatch(leg -> !Owner.of(leg).equals(owner)))
             throw conflict("Choose a Simulator account in the updated app.");
         var legs = contract.stream().filter(leg -> Owner.of(leg).equals(owner)).toList();
-        if (legs.stream().anyMatch(leg -> leg.getStatus() != EXECUTED))
+        if (!cancelling && legs.stream().anyMatch(leg -> leg.getStatus() != EXECUTED))
             throw conflict("An exit on this account is awaiting confirmation or reconciliation.");
         if (legs.isEmpty() || revision(legs) != order.revision()) throw conflict("Position changed. Review the updated lots.");
         return legs;

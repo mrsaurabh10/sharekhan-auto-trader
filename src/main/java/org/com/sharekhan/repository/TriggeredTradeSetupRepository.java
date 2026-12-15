@@ -416,6 +416,37 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
             """, nativeQuery = true)
     int claimAppNgExit(@Param("id") long id, @Param("expected") String expected, @Param("next") String next);
 
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query(value = """
+            UPDATE triggered_trade_setups SET reason = 'APP_NG_LIMIT_CANCEL_QUEUED'
+            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_ORDER_PLACED'
+              AND exit_reason = 'APP_NG_SHAREKHAN_LIMIT' AND exit_order_id = :orderId AND app_ng_limit_id = :limitId
+              AND (reason IS NULL OR reason NOT IN ('APP_NG_LIMIT_CANCEL_QUEUED', 'APP_NG_LIMIT_CANCEL_SUBMITTED'))
+            """, nativeQuery = true)
+    int queueAppNgLimitCancel(@Param("id") long id, @Param("orderId") String orderId, @Param("limitId") java.util.UUID limitId);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE triggered_trade_setups SET reason = :next
+            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_ORDER_PLACED'
+              AND exit_reason = 'APP_NG_SHAREKHAN_LIMIT' AND exit_order_id = :orderId AND reason = :expected
+            """, nativeQuery = true)
+    int updateAppNgLimitCancel(@Param("id") long id, @Param("orderId") String orderId,
+                             @Param("expected") String expected, @Param("next") String next);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE triggered_trade_setups SET status = 'EXECUTED', reason = NULL, exit_reason = NULL,
+              exit_order_id = NULL, exit_order_placed_at = NULL, exit_claimed_at = NULL,
+              app_ng_limit_price = NULL, app_ng_limit_id = NULL
+            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_ORDER_PLACED'
+              AND exit_reason = 'APP_NG_SHAREKHAN_LIMIT' AND exit_order_id = :orderId
+            """, nativeQuery = true)
+    int releaseInactiveAppNgLimit(@Param("id") long id, @Param("orderId") String orderId);
+
     // Stricter claim: only update status when current status equals expectedStatus. Returns 1 when transition succeeded.
     @Modifying
     @Transactional

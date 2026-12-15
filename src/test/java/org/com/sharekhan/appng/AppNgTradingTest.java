@@ -47,6 +47,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyDouble;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
@@ -335,6 +336,60 @@ class AppNgTradingTest {
             assertThat(leg.getExitPrice()).isEqualTo(15.5);
             assertThat(leg.getPnl()).isEqualTo(1_562.50);
         });
+    }
+
+    @Test
+    void sharekhanLimitQueuesANewSellAndOnlyCancelsTheSelectedAccountOrder() {
+        var sharekhan = mock(org.com.sharekhan.service.broker.SharekhanBrokerService.class);
+        when(sharekhan.getBroker()).thenReturn(org.com.sharekhan.enums.Broker.SHAREKHAN);
+        when(sharekhan.supportsMcxOptions()).thenReturn(true);
+        when(brokers.getService("Sharekhan")).thenReturn(sharekhan);
+        ReflectionTestUtils.setField(engine, "brokerServiceFactory", new BrokerServiceFactory(List.of(simulator, sharekhan)));
+        trading.buy(buy(CALL_290, false, 0));
+        long simulatorId = onlyPosition().getId();
+        var account = credentials.findByAppUserId(3L).getFirst();
+        var live = trades.saveAndFlush(TriggeredTradeSetupEntity.builder()
+                .source("app_ng").status(TriggeredTradeStatus.EXECUTED).appUserId(3L)
+                .brokerCredentialsId(account.getId()).scripCode(CALL_290).spotScripCode(FUTURE)
+                .symbol("NATURALGAS").exchange("MX").strikePrice(290d).optionType("CE")
+                .quantity(1250L).lots(1).actualEntryPrice(14.25).build());
+        var limitId = UUID.randomUUID();
+        assertThat(trading.squareOff(live.getId(), limitId, 50.0, null, false, account.getId(), true).message())
+                .contains("queued for Sharekhan");
+        var queued = trades.findById(live.getId()).orElseThrow();
+        assertThat(queued.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_TRIGGERED);
+        assertThat(queued.getExitReason()).isEqualTo(AppNgTrading.BROKER_LIMIT_EXIT);
+        assertThat(queued.getAppNgLimitId()).isEqualTo(limitId);
+        assertThat(trades.findById(simulatorId).orElseThrow().getAppNgLimitPrice()).isNull();
+
+        when(sharekhan.placeExitOrder(any(), any(), eq(50d))).thenReturn(org.com.sharekhan.dto.OrderPlacementResult.builder()
+                .success(true).orderId("12345").status("Pending").build());
+        engine.squareOff(queued, 50d, AppNgTrading.BROKER_LIMIT_EXIT);
+        var placed = trades.findById(live.getId()).orElseThrow();
+        assertThat(placed.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_ORDER_PLACED);
+        assertThat(placed.getExitOrderId()).isEqualTo("12345");
+        assertThat(trading.streamFills(FUTURE)).anySatisfy(fill -> {
+            assertThat(fill.id()).isEqualTo(live.getId());
+            assertThat(fill.brokerLimitCancellable()).isTrue();
+            assertThat(fill.brokerLimitOrderId()).isEqualTo("12345");
+        });
+        assertThatThrownBy(() -> trading.squareOff(live.getId(), UUID.randomUUID(), null, limitId, true, 999L, true))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("different broker account");
+        assertThat(trading.squareOff(live.getId(), UUID.randomUUID(), null, limitId, true, account.getId(), true).message())
+                .contains("cancellation queued");
+        var awaiting = trades.findById(live.getId()).orElseThrow();
+        assertThat(awaiting.getExitOrderId()).isEqualTo("12345");
+        assertThat(awaiting.getAppNgLimitPrice()).isEqualTo(50d);
+        assertThat(awaiting.getReason()).isEqualTo(AppNgTrading.CANCEL_QUEUED);
+        assertThat(trades.releaseInactiveAppNgLimit(live.getId(), "other-order")).isZero();
+        assertThat(trades.releaseInactiveAppNgLimit(live.getId(), "12345")).isEqualTo(1);
+        entityManager.clear();
+        var restored = trades.findById(live.getId()).orElseThrow();
+        assertThat(restored.getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
+        assertThat(restored.getExitOrderId()).isNull();
+        assertThat(restored.getAppNgLimitId()).isNull();
+        trading.checkLimits(FUTURE);
+        assertThat(trades.findById(live.getId()).orElseThrow().getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
     }
 
     private void saveAccount(long user, String broker) {

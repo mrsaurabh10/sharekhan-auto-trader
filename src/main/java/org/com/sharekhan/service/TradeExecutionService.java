@@ -4,6 +4,8 @@ import org.com.sharekhan.util.TradeSide;
 
 import org.com.sharekhan.exception.EntryNotReadyException;
 import com.sharekhan.http.exceptions.SharekhanAPIException;
+import org.com.sharekhan.appng.AppNgTrading;
+import org.com.sharekhan.service.broker.SharekhanBrokerService;
 import com.sharekhan.model.OrderParams;
 import com.sharekhan.SharekhanConnect;
 import lombok.RequiredArgsConstructor;
@@ -2942,7 +2944,8 @@ public class TradeExecutionService {
                 .orElseThrow(() -> new RuntimeException("Trade not found: " + trade.getId()));
         if (org.com.sharekhan.appng.AppNgTrading.owns(persisted.getSource())
                 && !(org.com.sharekhan.appng.AppNgTrading.MARKET_EXIT.equals(exitReason)
-                || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason))) {
+                || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason)
+                || (AppNgTrading.brokerLimit(persisted) && AppNgTrading.BROKER_LIMIT_EXIT.equals(exitReason)))) {
             throw new IllegalArgumentException("Use the app_ng square-off workflow for this trade.");
         }
         if (coveredCallGuard != null && org.com.sharekhan.coveredcall.CoveredCallRules.owns(persisted.getSource())) coveredCallGuard.exitAllowed(persisted);
@@ -2959,14 +2962,19 @@ public class TradeExecutionService {
             return;
         }
 
-        Double sanitizedRequestedExitPrice = sanitizeExitPriceCandidate(persisted, exitPrice, "SQUARE_OFF_REQUEST");
+        boolean brokerLimit = AppNgTrading.brokerLimit(persisted) && AppNgTrading.BROKER_LIMIT_EXIT.equals(exitReason);
+        if (brokerLimit && (persisted.getStatus() != TriggeredTradeStatus.EXIT_TRIGGERED
+                || persisted.getAppNgLimitId() == null || !Double.isFinite(exitPrice) || exitPrice <= 0
+                || !Objects.equals(persisted.getAppNgLimitPrice(), exitPrice))) return;
+        Double sanitizedRequestedExitPrice = brokerLimit ? Double.valueOf(exitPrice)
+                : sanitizeExitPriceCandidate(persisted, exitPrice, "SQUARE_OFF_REQUEST");
         if (sanitizedRequestedExitPrice == null) {
             log.warn("Square-off delayed for trade {} because exitPrice={} is implausible for this instrument. Waiting for a valid traded option price.",
                     persisted.getId(), exitPrice);
             return;
         }
 
-        if (!hasUsableTradedExitPrice(persisted, sanitizedRequestedExitPrice)) {
+        if (!brokerLimit && !hasUsableTradedExitPrice(persisted, sanitizedRequestedExitPrice)) {
             log.warn("Square-off delayed for trade {} because exitPrice={} looks like spot, not the traded option LTP. Waiting for correct option LTP.",
                     persisted.getId(), sanitizedRequestedExitPrice);
             return;
@@ -3017,25 +3025,28 @@ public class TradeExecutionService {
         persisted = triggeredTradeRepo.findById(trade.getId())
                 .orElseThrow(() -> new RuntimeException("Trade not found after claim: " + trade.getId()));
 
-        ExitDiagnostics exitDiagnostics = analyseExit(persisted, sanitizedRequestedExitPrice, exitReason);
-        logExitDiagnostics(persisted, exitDiagnostics, sanitizedRequestedExitPrice);
-        auditExitAttempt(persisted, exitDiagnostics, sanitizedRequestedExitPrice);
+        Double resolvedExitPrice = sanitizedRequestedExitPrice;
+        if (!brokerLimit) {
+            ExitDiagnostics exitDiagnostics = analyseExit(persisted, sanitizedRequestedExitPrice, exitReason);
+            logExitDiagnostics(persisted, exitDiagnostics, sanitizedRequestedExitPrice);
+            auditExitAttempt(persisted, exitDiagnostics, sanitizedRequestedExitPrice);
 
-        Double resolvedExitPrice = exitDiagnostics.recommendedLimit() != null
-                ? exitDiagnostics.recommendedLimit()
-                : sanitizedRequestedExitPrice;
-        if (org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason) && persisted.getAppNgLimitPrice() != null) {
-            resolvedExitPrice = persisted.getAppNgLimitPrice();
-        } else if (org.com.sharekhan.appng.AppNgTrading.MARKET_EXIT.equals(exitReason)) {
-            resolvedExitPrice = sanitizedRequestedExitPrice;
-        }
-        resolvedExitPrice = sanitizeExitPriceCandidate(persisted, resolvedExitPrice, "SQUARE_OFF_RESOLVED");
-        if (resolvedExitPrice == null) {
-            log.warn("Square-off delayed for trade {} because resolved exit price is implausible. trigger={} requested={}",
-                    persisted.getId(),
-                    formatPrice(exitDiagnostics.triggerPrice()),
-                    formatPrice(sanitizedRequestedExitPrice));
-            return;
+            resolvedExitPrice = exitDiagnostics.recommendedLimit() != null
+                    ? exitDiagnostics.recommendedLimit()
+                    : sanitizedRequestedExitPrice;
+            if (org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason) && persisted.getAppNgLimitPrice() != null) {
+                resolvedExitPrice = persisted.getAppNgLimitPrice();
+            } else if (org.com.sharekhan.appng.AppNgTrading.MARKET_EXIT.equals(exitReason)) {
+                resolvedExitPrice = sanitizedRequestedExitPrice;
+            }
+            resolvedExitPrice = sanitizeExitPriceCandidate(persisted, resolvedExitPrice, "SQUARE_OFF_RESOLVED");
+            if (resolvedExitPrice == null) {
+                log.warn("Square-off delayed for trade {} because resolved exit price is implausible. trigger={} requested={}",
+                        persisted.getId(),
+                        formatPrice(exitDiagnostics.triggerPrice()),
+                        formatPrice(sanitizedRequestedExitPrice));
+                return;
+            }
         }
 
         // Resolve customerId from broker credentials if available; fallback to default
@@ -4387,7 +4398,8 @@ public class TradeExecutionService {
 
         TriggeredTradeSetupEntity latestTrade = triggeredTradeRepo.findById(trade.getId()).orElse(trade);
         if (org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(latestTrade.getExitReason())
-                || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(latestTrade.getExitReason())) return;
+                || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(latestTrade.getExitReason())
+                || AppNgTrading.brokerLimit(latestTrade)) return;
         if (latestTrade.getExitOrderId() == null || latestTrade.getExitOrderId().isBlank()) {
             return;
         }
@@ -4538,7 +4550,7 @@ public class TradeExecutionService {
         }
 
         TriggeredTradeSetupEntity trade = triggeredTradeRepo.findById(tradeId).orElse(null);
-        if (trade == null
+        if (trade == null || AppNgTrading.brokerLimit(trade)
                 || Boolean.TRUE.equals(trade.getIntraday())
                 || !isResettableNonIntradayExitStatus(trade.getStatus())) {
             return EndOfDayExitResetResult.SKIPPED_NOT_ELIGIBLE;
@@ -4579,6 +4591,24 @@ public class TradeExecutionService {
         return brokerStatus == TradeStatus.FULLY_EXECUTED
                 ? EndOfDayExitResetResult.SKIPPED_FILLED
                 : EndOfDayExitResetResult.SKIPPED_BROKER_UNAVAILABLE;
+    }
+
+    public boolean cancelAppNgBrokerLimit(long tradeId, String orderId) throws SharekhanAPIException, IOException {
+        var trade = triggeredTradeRepo.findById(tradeId).orElse(null);
+        if (trade == null || trade.getStatus() != TriggeredTradeStatus.EXIT_ORDER_PLACED
+                || !AppNgTrading.brokerLimit(trade) || !AppNgTrading.CANCEL_SUBMITTED.equals(trade.getReason())
+                || !Objects.equals(orderId, trade.getExitOrderId()) || trade.getBrokerCredentialsId() == null)
+            return false;
+        var context = resolveBrokerContext(trade.getBrokerCredentialsId(), trade.getAppUserId());
+        return context != null && Objects.equals(trade.getBrokerCredentialsId(), context.getBrokerCredentialsId())
+                && brokerServiceFactory.getService(context.getBrokerName()) instanceof SharekhanBrokerService sharekhan
+                && sharekhan.cancelAppNgLimit(trade, context, orderId);
+    }
+
+    boolean releaseInactiveAppNgBrokerLimit(TriggeredTradeSetupEntity trade, String orderId) {
+        // Release the old submission generation before allowing any new exit for this leg.
+        exitSubmissions.inactive(trade.getId(), trade.getBrokerCredentialsId(), orderId);
+        return triggeredTradeRepo.releaseInactiveAppNgLimit(trade.getId(), orderId) == 1;
     }
 
     private boolean confirmsInactiveZeroFill(JSONObject response,Long expected) {
@@ -4993,8 +5023,14 @@ public class TradeExecutionService {
         // Keep subsequent polling pinned to the broker that accepted this exit.
         persisted.setBrokerCredentialsId(exitCtx.getBrokerCredentialsId());
 
+        boolean brokerLimit = AppNgTrading.brokerLimit(persisted) && AppNgTrading.BROKER_LIMIT_EXIT.equals(exitReason);
+        if (brokerLimit && (!(brokerService instanceof SharekhanBrokerService)
+                || !Objects.equals(persisted.getAppNgLimitPrice(), exitPrice))) {
+            throw new IllegalStateException("The Sharekhan exit must use the original account and requested limit.");
+        }
         exitPrice = applySpotTargetExitFloor(persisted, exitPrice, exitReason);
-        Double safeExitPrice = sanitizeExitPriceCandidate(persisted, exitPrice, "EXIT_PLACE");
+        Double safeExitPrice = brokerLimit ? Double.valueOf(exitPrice)
+                : sanitizeExitPriceCandidate(persisted, exitPrice, "EXIT_PLACE");
         if (safeExitPrice == null) {
             return OrderPlacementResult.builder()
                     .success(false)
@@ -5926,6 +5962,9 @@ public class TradeExecutionService {
         if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason()))
             return new ModifyExitOrderResult(false,"Reviewed combined-exit limits cannot be automatically changed");
 
+        if (trade != null && AppNgTrading.brokerLimit(trade))
+            return new ModifyExitOrderResult(false, "Cancel the Sharekhan sell limit before placing a new one.");
+
         if (trade == null || trade.getExitOrderId() == null || trade.getExitOrderId().isBlank()) {
             String msg = String.format("Modify exit order skipped - no exitOrderId for trade %s", trade != null ? trade.getId() : null);
             log.warn(msg);
@@ -6083,7 +6122,8 @@ public class TradeExecutionService {
         if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason())) return false;
         if (trade == null || trade.getId() == null) return false;
         TriggeredTradeSetupEntity latest = triggeredTradeRepo.findById(trade.getId()).orElse(null);
-        if (latest == null || latest.getExitOrderId() == null || latest.getExitOrderId().isBlank()
+        if (latest == null || AppNgTrading.brokerLimit(latest)
+                || latest.getExitOrderId() == null || latest.getExitOrderId().isBlank()
                 || (latest.getStatus() != TriggeredTradeStatus.TARGET_ORDER_PLACED
                     && latest.getStatus() != TriggeredTradeStatus.EXIT_TRIGGERED
                     && latest.getStatus() != TriggeredTradeStatus.EXIT_ORDER_PLACED)) return false;

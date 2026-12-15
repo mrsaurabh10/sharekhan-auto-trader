@@ -3,6 +3,7 @@ package org.com.sharekhan.service.broker;
 import org.com.sharekhan.util.TradeSide;
 
 import com.sharekhan.SharekhanConnect;
+import com.sharekhan.http.exceptions.SharekhanAPIException;
 import com.sharekhan.model.OrderParams;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +20,7 @@ import org.json.JSONObject;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -320,6 +322,26 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
         } catch (Exception e) {
             log.warn("Failed to cancel entry order {} for trade {}: {}", orderId, trade.getId(), e.getMessage());
         }
+    }
+
+    public boolean cancelAppNgLimit(TriggeredTradeSetupEntity trade, BrokerContext context, String orderId)
+            throws SharekhanAPIException, IOException {
+        if (!org.com.sharekhan.appng.AppNgTrading.brokerLimit(trade)
+                || trade.getAppNgLimitPrice() == null
+                || !org.com.sharekhan.appng.AppNgTrading.confirmedBrokerOrderId(orderId)
+                || !java.util.Objects.equals(orderId, trade.getExitOrderId())
+                || trade.getBrokerCredentialsId() == null
+                || !trade.getBrokerCredentialsId().equals(context.getBrokerCredentialsId())
+                || !"MX".equalsIgnoreCase(trade.getExchange())
+                || !org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(java.time.LocalDateTime.now(orderClock)))
+            return false;
+        String token = orderToken(trade, context);
+        if (!StringUtils.hasText(token) || !StringUtils.hasText(context.getApiKey()) || context.getCustomerId() == null)
+            return false;
+        JSONObject response = ShareKhanOrderUtil.cancelOrder(createClient(context.getApiKey(), token), trade, orderId,
+                context.getCustomerId(), context.getClientCode(), trade.getAppNgLimitPrice());
+        // A rejected cancel leaves the sell active. An uncertain response is reconciled through history.
+        return response == null || !Set.of(400, 401, 403, 422).contains(response.optInt("status"));
     }
 
     private OrderPlacementResult executeSharekhanOrder(TriggeredTradeSetupEntity trade,

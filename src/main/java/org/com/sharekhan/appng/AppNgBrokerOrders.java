@@ -20,8 +20,7 @@ import java.time.LocalDateTime;
 import java.util.Objects;
 
 import static org.com.sharekhan.appng.AppNgMarket.MARKET_ZONE;
-import static org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT;
-import static org.com.sharekhan.appng.AppNgTrading.SOURCE;
+import static org.com.sharekhan.appng.AppNgTrading.*;
 import static org.com.sharekhan.enums.TriggeredTradeStatus.*;
 
 @Component
@@ -33,6 +32,7 @@ class AppNgBrokerOrders {
 
     record Entry(long requestId) {}
     record Exit(long tradeId) {}
+    record Cancel(long tradeId, String brokerOrderId) {}
 
     private final AppNgMarket market;
     private final TriggerTradeRequestRepository requests;
@@ -52,6 +52,8 @@ class AppNgBrokerOrders {
                 .forEach(request -> entryCommitted(new Entry(request.getId())));
         trades.findTop50BySourceAndStatusAndReasonOrderByIdAsc(SOURCE, EXIT_TRIGGERED, QUEUED)
                 .forEach(trade -> exitCommitted(new Exit(trade.getId())));
+        trades.findTop50BySourceAndStatusAndReasonOrderByIdAsc(SOURCE, EXIT_ORDER_PLACED, CANCEL_QUEUED)
+                .forEach(trade -> cancelCommitted(new Cancel(trade.getId(), trade.getExitOrderId())));
     }
 
     @TransactionalEventListener
@@ -113,26 +115,66 @@ class AppNgBrokerOrders {
         }
     }
 
+    @TransactionalEventListener
+    void cancelCommitted(Cancel cancel) {
+        if (!dispatcher.submit("EXIT:app_ng:cancel:" + cancel.tradeId(), () -> submitCancel(cancel))) {
+            log.warn("App NG cancellation {} is queued", cancel.tradeId());
+        }
+    }
+
+    void submitCancel(Cancel cancel) {
+        long id = cancel.tradeId();
+        String orderId = cancel.brokerOrderId();
+        if (!confirmedBrokerOrderId(orderId)
+                || trades.updateAppNgLimitCancel(id, orderId, CANCEL_QUEUED, CANCEL_SUBMITTED) != 1) return;
+        try {
+            if (!execution.cancelAppNgBrokerLimit(id, orderId))
+                trades.updateAppNgLimitCancel(id, orderId, CANCEL_SUBMITTED, null);
+        } catch (com.sharekhan.http.exceptions.SharekhanAPIException | Exception failed) {
+            log.warn("App NG cancellation for trade {} order {} awaits broker reconciliation", id, orderId);
+        } finally {
+            events.publishEvent(new AppNgStream.PositionChanged());
+        }
+    }
+
     void submitExit(long id) {
         if (trades.claimAppNgExit(id, QUEUED, SUBMITTING) != 1) return;
         try {
             var trade = trades.findById(id).orElseThrow();
-            var book = market.book(trade.getScripCode());
-            if (trade.getExitClaimedAt() == null || trade.getExitClaimedAt().isBefore(LocalDateTime.now(MARKET_ZONE).minusSeconds(15))
-                    || book.isEmpty() || (LIMIT_EXIT.equals(trade.getExitReason())
-                    && book.get().getBestBid() < trade.getAppNgLimitPrice())) {
-                trade.setStatus(EXECUTED);
-                trade.setReason(null);
-                trades.save(trade);
+            boolean nativeLimit = brokerLimit(trade);
+            boolean expired = trade.getExitClaimedAt() == null
+                    || trade.getExitClaimedAt().isBefore(LocalDateTime.now(MARKET_ZONE).minusSeconds(15));
+            if (expired) {
+                restoreUnsentExit(trade, nativeLimit);
                 return;
             }
-            double limit = LIMIT_EXIT.equals(trade.getExitReason())
-                    ? trade.getAppNgLimitPrice() : book.get().getBestBid();
-            execution.squareOff(trade, limit, trade.getExitReason());
+            if (nativeLimit) {
+                execution.squareOff(trade, trade.getAppNgLimitPrice(), BROKER_LIMIT_EXIT);
+                return;
+            }
+            var book = market.book(trade.getScripCode());
+            boolean softwareLimit = LIMIT_EXIT.equals(trade.getExitReason());
+            if (book.isEmpty() || (softwareLimit && book.get().getBestBid() < trade.getAppNgLimitPrice())) {
+                restoreUnsentExit(trade, false);
+                return;
+            }
+            execution.squareOff(trade, softwareLimit ? trade.getAppNgLimitPrice() : book.get().getBestBid(), trade.getExitReason());
         } catch (Exception failed) {
             log.warn("App NG exit {} needs broker reconciliation", id, failed);
         } finally {
             events.publishEvent(new AppNgStream.PositionChanged());
         }
+    }
+
+    private void restoreUnsentExit(TriggeredTradeSetupEntity trade, boolean nativeLimit) {
+        trade.setStatus(EXECUTED);
+        trade.setReason(null);
+        if (nativeLimit) {
+            trade.setAppNgLimitPrice(null);
+            trade.setAppNgLimitId(null);
+            trade.setExitReason(null);
+            trade.setExitClaimedAt(null);
+        }
+        trades.save(trade);
     }
 }

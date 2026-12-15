@@ -80,4 +80,31 @@ class AppNgBrokerOrdersTest {
         worker.submitExit(20);
         verify(execution).squareOff(leg, 28d, AppNgTrading.LIMIT_EXIT);
     }
+    @Test
+    void restingSellSubmitsAtTheChosenLimitWithoutReadingTheQuote() {
+        var leg = TriggeredTradeSetupEntity.builder().id(21L).scripCode(100).source("app_ng")
+                .appUserId(1L).brokerCredentialsId(2L).exitReason(AppNgTrading.BROKER_LIMIT_EXIT)
+                .appNgLimitPrice(28d).exitClaimedAt(LocalDateTime.now(AppNgMarket.MARKET_ZONE))
+                .status(EXIT_TRIGGERED).build();
+        when(trades.claimAppNgExit(21, QUEUED, SUBMITTING)).thenReturn(1, 0);
+        when(trades.findById(21L)).thenReturn(Optional.of(leg));
+
+        worker.submitExit(21);
+        worker.submitExit(21);
+        verifyNoInteractions(market);
+        verify(execution).squareOff(leg, 28d, AppNgTrading.BROKER_LIMIT_EXIT);
+    }
+
+    @Test
+    void cancellationClaimsOnlyTheExactBrokerOrderOnce() throws Throwable {
+        when(trades.updateAppNgLimitCancel(21, "1234", AppNgTrading.CANCEL_QUEUED, AppNgTrading.CANCEL_SUBMITTED))
+                .thenReturn(1, 0);
+        when(execution.cancelAppNgBrokerLimit(21, "1234")).thenReturn(true);
+
+        worker.submitCancel(new AppNgBrokerOrders.Cancel(21, "unrelated"));
+        worker.submitCancel(new AppNgBrokerOrders.Cancel(21, "1234"));
+        worker.submitCancel(new AppNgBrokerOrders.Cancel(21, "1234"));
+        verify(execution).cancelAppNgBrokerLimit(21, "1234");
+        verifyNoMoreInteractions(execution);
+    }
 }

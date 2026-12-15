@@ -147,6 +147,13 @@ public class ShareKhanOrderUtil {
                                          String orderId,
                                          Long customerId,
                                          String channelUser) throws SharekhanAPIException, IOException {
+        return cancelOrder(sharekhanConnect, tradeSetupEntity, orderId, customerId, channelUser, null);
+    }
+
+    public static JSONObject cancelOrder(SharekhanConnect sharekhanConnect,
+                                         TriggeredTradeSetupEntity tradeSetupEntity,
+                                         String orderId, Long customerId, String channelUser,
+                                         Double exitLimitPrice) throws SharekhanAPIException, IOException {
         OrderParams orderParams = new OrderParams();
         orderParams.orderId = orderId;
         orderParams.customerId = customerId;
@@ -155,10 +162,18 @@ public class ShareKhanOrderUtil {
         orderParams.quantity = tradeSetupEntity.getQuantity() != null ? tradeSetupEntity.getQuantity().longValue() : 0L;
         orderParams.tradingSymbol = tradeSetupEntity.getSymbol();
         orderParams.productType = tradeSetupEntity.getBrokerExecutionProduct() != null ? tradeSetupEntity.getBrokerExecutionProduct() : "INVESTMENT";
-        orderParams.transactionType = TradeSide.isShort(tradeSetupEntity) ? "S" : "B";
+        if (exitLimitPrice == null) {
+            orderParams.transactionType = TradeSide.isShort(tradeSetupEntity) ? "S" : "B";
+        } else {
+            orderParams.transactionType = TradeSide.isShort(tradeSetupEntity) ? "B" : "S";
+            orderParams.price = String.valueOf(exitLimitPrice);
+            orderParams.triggerPrice = "0";
+            orderParams.disclosedQty = 0L;
+            orderParams.rmsCode = "ANY";
+        }
         orderParams.orderType = "NORMAL";
         orderParams.validity = "GFD";
-        orderParams.afterHour = isAfterHours(tradeSetupEntity) ? "Y" : "N";
+        orderParams.afterHour = exitLimitPrice == null && isAfterHours(tradeSetupEntity) ? "Y" : "N";
         orderParams.channelUser = channelUser;
         orderParams.requestType = "CANCEL";
         orderParams.instrumentType = tradeSetupEntity.getInstrumentType();

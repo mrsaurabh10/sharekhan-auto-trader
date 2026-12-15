@@ -13,6 +13,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.TreeMap;
 
 final class Positions {
@@ -78,6 +79,10 @@ final class Positions {
         private boolean costKnown = true;
         private boolean pendingExit;
         private boolean failedExit;
+        private boolean brokerLimit;
+        private boolean brokerLimitCancellable;
+        private boolean brokerCancelPending;
+        private final LinkedHashSet<String> brokerOrderIds = new LinkedHashSet<>();
         private Instant observed;
         private BigDecimal cmp;
         private Double limit;
@@ -105,6 +110,10 @@ final class Positions {
             String status = row.optString("status", "EXECUTED");
             pendingExit |= "EXIT_TRIGGERED".equals(status) || "EXIT_ORDER_PLACED".equals(status);
             failedExit |= "EXIT_FAILED".equals(status);
+            brokerLimit |= row.optBoolean("brokerLimit");
+            brokerLimitCancellable |= row.optBoolean("brokerLimitCancellable");
+            brokerCancelPending |= row.optBoolean("brokerCancelPending");
+            if (!row.isNull("brokerLimitOrderId")) brokerOrderIds.add(row.getString("brokerLimitOrderId"));
             if (!row.isNull("appNgLimitPrice")) {
                 limit = row.getDouble("appNgLimitPrice");
                 limitId = row.getString("appNgLimitId");
@@ -131,6 +140,8 @@ final class Positions {
                     .put("cmp", cmp == null ? JSONObject.NULL : cmp)
                     .put("pnl", pnl == null ? JSONObject.NULL : pnl).put("fresh", fresh(now))
                     .put("pendingExit", pendingExit).put("failedExit", failedExit)
+                    .put("brokerLimit", brokerLimit).put("brokerLimitCancellable", brokerLimitCancellable)
+                    .put("brokerCancelPending", brokerCancelPending).put("brokerLimitOrderIds", String.join(", ", brokerOrderIds))
                     .put("workingLimit", limit == null ? JSONObject.NULL : limit)
                     .put("limitId", limitId == null ? JSONObject.NULL : limitId);
         }

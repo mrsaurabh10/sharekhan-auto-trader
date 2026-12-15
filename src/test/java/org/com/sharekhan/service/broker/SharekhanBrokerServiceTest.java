@@ -379,6 +379,47 @@ class SharekhanBrokerServiceTest {
         verify(tokens, never()).getAccessToken(org.com.sharekhan.enums.Broker.SHAREKHAN);
     }
 
+    @Test void appNgPostsARegularLimitSellAndCancelsThatSameSharekhanOrder() throws Throwable {
+        var tokens = mock(org.com.sharekhan.auth.TokenStoreService.class);
+        var scripts = mock(org.com.sharekhan.repository.ScriptMasterRepository.class);
+        var sdk = mock(com.sharekhan.SharekhanConnect.class);
+        var service = spy(new SharekhanBrokerService(tokens, scripts));
+        var zone = java.time.ZoneId.of("Asia/Kolkata");
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "orderClock", java.time.Clock.fixed(
+                java.time.LocalDateTime.of(2026, 12, 14, 19, 41).atZone(zone).toInstant(), zone));
+        when(tokens.getSavedTokenInfoForBrokerCredentials(org.com.sharekhan.enums.Broker.SHAREKHAN, 2L))
+                .thenReturn(new org.com.sharekhan.auth.TokenStoreService.TokenInfo("scoped", "key", 99L, 1L, 2L));
+        when(scripts.findById(123)).thenReturn(java.util.Optional.of(org.com.sharekhan.entity.ScriptMasterEntity.builder()
+                .scripCode(123).exchange("MX").tickSize(.05).build()));
+        doReturn(sdk).when(service).createClient("key", "scoped");
+        when(sdk.placeOrder(any())).thenReturn(new JSONObject().put("data", new JSONObject().put("orderId", "54321")));
+        when(sdk.cancelOrder(any())).thenReturn(new JSONObject().put("status", 200));
+        var context = new BrokerContext(99L, "key", "CLIENT", "Sharekhan", 2L);
+        var trade = TriggeredTradeSetupEntity.builder().id(42L).appUserId(1L).brokerCredentialsId(2L)
+                .scripCode(123).symbol("NATURALGAS").exchange("MX").optionType("CE").strikePrice(355d)
+                .instrumentType("OS").expiry("23/12/2026").quantity(1250L).entryAction("BUY")
+                .appNgLimitPrice(25.50).exitReason(org.com.sharekhan.appng.AppNgTrading.BROKER_LIMIT_EXIT)
+                .source("app_ng").build();
+        trade.setExitOrderId(service.placeExitOrder(trade, context, 25.50).getOrderId());
+        assertThat(trade.getExitOrderId()).isEqualTo("54321");
+        assertThat(service.cancelAppNgLimit(trade, context, "different-order")).isFalse();
+        assertThat(service.cancelAppNgLimit(trade, context, "54321")).isTrue();
+        var placed = org.mockito.ArgumentCaptor.forClass(com.sharekhan.model.OrderParams.class);
+        var cancelled = org.mockito.ArgumentCaptor.forClass(com.sharekhan.model.OrderParams.class);
+        verify(sdk).placeOrder(placed.capture());
+        verify(sdk).cancelOrder(cancelled.capture());
+        assertThat(placed.getValue().requestType).isEqualTo("NEW");
+        assertThat(cancelled.getValue().requestType).isEqualTo("CANCEL");
+        assertThat(cancelled.getValue().orderId).isEqualTo("54321");
+        assertThat(java.util.List.of(placed.getValue(), cancelled.getValue())).allSatisfy(order -> {
+            assertThat(order.transactionType).isEqualTo("S");
+            assertThat(order.afterHour).isEqualTo("N");
+            assertThat(order.scripCode).isEqualTo(123);
+            assertThat(order.quantity).isEqualTo(1250L);
+            assertThat(Double.parseDouble(order.price)).isEqualTo(25.50);
+        });
+    }
+
     @Test void appNgMissingOrderIdIsNotRetriedAndReportsAnExplicitRejection() throws Throwable {
         var tokens = mock(org.com.sharekhan.auth.TokenStoreService.class);
         var repository = mock(org.com.sharekhan.repository.ScriptMasterRepository.class);

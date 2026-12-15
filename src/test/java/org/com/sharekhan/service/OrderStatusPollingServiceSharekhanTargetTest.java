@@ -74,6 +74,44 @@ class OrderStatusPollingServiceSharekhanTargetTest {
         service.shutdown();
     }
 
+    @Test
+    void cancelledSellReleasesOnlyWhenTheExactBrokerOrderConfirmsZeroFill() {
+        assertThat(OrderStatusPollingService.sharekhanLimitInactivity(
+                trade, history("Cancelled", "223232669", 0, 0), "223232669")).isEqualTo(OrderStatusPollingService.LimitInactivity.ZERO_FILL);
+        assertThat(OrderStatusPollingService.sharekhanLimitInactivity(
+                trade, history("Cancelled", "223232669", 100, 0), "223232669")).isEqualTo(OrderStatusPollingService.LimitInactivity.REQUIRES_RECONCILIATION);
+        assertThat(OrderStatusPollingService.sharekhanLimitInactivity(
+                trade, history("Cancelled", "different-order", 0, 0), "223232669")).isEqualTo(OrderStatusPollingService.LimitInactivity.UNCONFIRMED);
+        assertThat(OrderStatusPollingService.sharekhanLimitInactivity(
+                trade, history("Cancellation Rejected", "223232669", 0, 625), "223232669")).isEqualTo(OrderStatusPollingService.LimitInactivity.UNCONFIRMED);
+        var missingQuantity = history("Cancelled", "223232669", 0, 0);
+        missingQuantity.getJSONArray("data").getJSONObject(0).remove("execQty");
+        assertThat(OrderStatusPollingService.sharekhanLimitInactivity(
+                trade, missingQuantity, "223232669")).isEqualTo(OrderStatusPollingService.LimitInactivity.REQUIRES_RECONCILIATION);
+    }
+
+    @Test
+    void liveLimitKeepsMonitoringAfterCancelRejectionAndReleasesOnVerifiedCancellation() {
+        trade.setSource("app_ng");
+        trade.setStatus(TriggeredTradeStatus.EXIT_ORDER_PLACED);
+        trade.setExitReason(org.com.sharekhan.appng.AppNgTrading.BROKER_LIMIT_EXIT);
+        when(broker.fetchOrderStatus(eq(trade), any(), eq("223232669")))
+                .thenReturn(history("Cancellation Rejected", "223232669", 0, 625),
+                        history("Cancelled", "223232669", 0, 0));
+        when(engine.releaseInactiveAppNgBrokerLimit(trade, "223232669")).thenReturn(true);
+
+        service.monitorOrderStatus(trade);
+        var callback = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).scheduleWithFixedDelay(callback.capture(), eq(250L), eq(2_000L), eq(TimeUnit.MILLISECONDS));
+        callback.getValue().run();
+        verify(timer, never()).cancel(false);
+        verify(trades, never()).save(any());
+        callback.getValue().run();
+        verify(engine).releaseInactiveAppNgBrokerLimit(trade, "223232669");
+        verify(engine).notifyAppNgPositionChanged(trade);
+        verify(timer).cancel(false);
+    }
+
     @ParameterizedTest
     @EnumSource(value = TriggeredTradeStatus.class, names = {"TARGET_ORDER_PLACED", "EXIT_TRIGGERED", "EXIT_ORDER_PLACED"})
     void brokerHistoryClosesExactTargetWithoutWebsocketHint(TriggeredTradeStatus status) {
