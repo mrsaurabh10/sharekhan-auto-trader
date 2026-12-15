@@ -977,6 +977,7 @@ public class PriceTriggerService {
                 // Only act if still in EXECUTED or TARGET_ORDER_PLACED
                 TriggeredTradeStatus currentStatus = persisted.getStatus();
                 if (currentStatus == TriggeredTradeStatus.EXIT_TRIGGERED) {
+                    if (org.com.sharekhan.appng.AppNgTrading.managedBrokerLimit(persisted)) return CLAIM_NONE;
                     return (hasNoExitOrderId(persisted) || NaturalGasScalpProfitLockService.REASON.equals(persisted.getExitReason())) && isExitRecoveryDue(persisted)
                             ? CLAIM_RECOVER_UNPLACED_EXIT
                             : CLAIM_NONE;

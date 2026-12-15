@@ -124,6 +124,36 @@ class OrderStatusPollingServiceSharekhanTargetTest {
         verify(timer).cancel(false);
     }
 
+    @Test
+    void combinedLimitMonitorRequiresTheCombinedFillQuantity() {
+        trade.setSource("app_ng");
+        trade.setStatus(TriggeredTradeStatus.EXIT_ORDER_PLACED);
+        trade.setExitReason(org.com.sharekhan.appng.AppNgTrading.BROKER_LIMIT_EXIT);
+        var group = mock(org.com.sharekhan.appng.AppNgLimitGroup.class);
+        ReflectionTestUtils.setField(service, "appNgLimitGroup", group);
+        var brokerOrder = TriggeredTradeSetupEntity.builder().id(88L).appUserId(4L).brokerCredentialsId(7L)
+                .symbol("LODHA").exchange("NF").scripCode(109724)
+                .status(TriggeredTradeStatus.EXIT_ORDER_PLACED).quantity(1250L)
+                .exitOrderId("223232669").build();
+        when(group.orderTrade(trade)).thenReturn(brokerOrder);
+        var full = history("Fully Executed", "223232669", 1250, 0);
+        full.getJSONArray("data").getJSONObject(0).put("orderQty", 1250);
+        when(broker.fetchOrderStatus(eq(trade), any(), eq("223232669")))
+                .thenReturn(history("Fully Executed", "223232669", 625, 0), full);
+        var time = LocalDateTime.of(2026, 12, 4, 10, 3, 40);
+        when(group.filled(trade, "223232669", 1250L, 84d, time)).thenReturn(true);
+
+        service.monitorOrderStatus(trade);
+        var callback = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).scheduleWithFixedDelay(callback.capture(), eq(250L), eq(2_000L), eq(TimeUnit.MILLISECONDS));
+        callback.getValue().run();
+        verify(group, never()).filled(any(), anyString(), anyLong(), anyDouble(), any());
+        callback.getValue().run();
+        verify(group).filled(trade, "223232669", 1250L, 84d, time);
+        verify(engine).notifyAppNgPositionChanged(trade);
+        verify(timer).cancel(false);
+    }
+
     @ParameterizedTest
     @EnumSource(value = TriggeredTradeStatus.class, names = {"TARGET_ORDER_PLACED", "EXIT_TRIGGERED", "EXIT_ORDER_PLACED"})
     void brokerHistoryClosesExactTargetWithoutWebsocketHint(TriggeredTradeStatus status) {

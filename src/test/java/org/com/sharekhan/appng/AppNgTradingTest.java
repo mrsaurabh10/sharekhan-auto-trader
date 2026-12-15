@@ -6,6 +6,8 @@ import org.com.sharekhan.entity.ScriptMasterEntity;
 import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
 import org.com.sharekhan.repository.TriggerTradeRequestRepository;
 import org.com.sharekhan.service.TradeExecutionService;
+import org.com.sharekhan.service.BrokerExitSubmissionStore;
+import org.com.sharekhan.service.broker.SharekhanBrokerService;
 import org.com.sharekhan.service.OrderPlacementGuard;
 import org.com.sharekhan.service.broker.BrokerServiceFactory;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -50,10 +52,12 @@ import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.argThat;
+import static org.mockito.Mockito.verify;
 
 @DataJpaTest(properties = {"spring.jpa.show-sql=false", "spring.jpa.hibernate.ddl-auto=create-drop"})
 @Import({AppNgTrading.class, AppNgMarket.class, QuoteCacheService.class, SimulatorBrokerService.class,
-        BrokerRoutingService.class, SourceBrokerPolicy.class, UserConfigService.class})
+        BrokerRoutingService.class, SourceBrokerPolicy.class, UserConfigService.class, AppNgLimitGroup.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class AppNgTradingTest {
     private static final int FUTURE = 9_001;
@@ -72,6 +76,8 @@ class AppNgTradingTest {
     @Autowired SimulatorBrokerService simulator;
     @PersistenceContext EntityManager entityManager;
     @MockBean TradeExecutionService execution;
+    @MockBean BrokerExitSubmissionStore exitSubmissions;
+    @Autowired AppNgLimitGroup limitGroup;
     @MockBean BrokerServiceFactory brokers;
     private TradeExecutionService engine;
     @Autowired UserConfigService configs;
@@ -94,6 +100,7 @@ class AppNgTradingTest {
                 requests, credentials, new BrokerServiceFactory(List.of(simulator)), new OrderPlacementGuard(),
                 mock(org.com.sharekhan.util.CryptoService.class));
         ReflectionTestUtils.setField(engine, "entityManager", entityManager);
+        ReflectionTestUtils.setField(engine, "appNgLimitGroup", limitGroup);
         when(execution.execute(any(TriggeredTradeSetupEntity.class), anyDouble(), any())).thenAnswer(call ->
                 engine.execute(call.getArgument(0), call.<Double>getArgument(1), call.getArgument(2)));
         doAnswer(call -> {
@@ -340,11 +347,7 @@ class AppNgTradingTest {
 
     @Test
     void sharekhanLimitQueuesANewSellAndOnlyCancelsTheSelectedAccountOrder() {
-        var sharekhan = mock(org.com.sharekhan.service.broker.SharekhanBrokerService.class);
-        when(sharekhan.getBroker()).thenReturn(org.com.sharekhan.enums.Broker.SHAREKHAN);
-        when(sharekhan.supportsMcxOptions()).thenReturn(true);
-        when(brokers.getService("Sharekhan")).thenReturn(sharekhan);
-        ReflectionTestUtils.setField(engine, "brokerServiceFactory", new BrokerServiceFactory(List.of(simulator, sharekhan)));
+        var sharekhan = configureSharekhan();
         trading.buy(buy(CALL_290, false, 0));
         long simulatorId = onlyPosition().getId();
         var account = credentials.findByAppUserId(3L).getFirst();
@@ -390,6 +393,110 @@ class AppNgTradingTest {
         assertThat(restored.getAppNgLimitId()).isNull();
         trading.checkLimits(FUTURE);
         assertThat(trades.findById(live.getId()).orElseThrow().getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
+    }
+
+    @Test
+    void addedLotsUseOneBrokerSellAndAllocateOneVerifiedFillAcrossEntries() {
+        var sharekhan = configureSharekhan();
+        var account = credentials.findByAppUserId(3L).getFirst();
+        trading.buy(buy(CALL_290, false, 0));
+        var first = filledSharekhanLeg(account, 1, 14d);
+        var second = filledSharekhanLeg(account, 2, 15d);
+        var action = UUID.randomUUID();
+        trading.squareOff(second.getId(), action, 17d, null, false, account.getId(), true);
+        trading.squareOff(second.getId(), action, 17d, null, false, account.getId(), true);
+        var member = trades.findById(first.getId()).orElseThrow();
+        var anchor = trades.findById(second.getId()).orElseThrow();
+        assertThat(member.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_TRIGGERED);
+        assertThat(member.getExitReason()).isEqualTo(AppNgTrading.BROKER_LIMIT_MEMBER);
+        assertThat(member.getReason()).isNull();
+        assertThat(anchor.getReason()).isEqualTo(AppNgBrokerOrders.QUEUED);
+
+        when(sharekhan.placeExitOrder(any(), any(), eq(17d))).thenReturn(org.com.sharekhan.dto.OrderPlacementResult.builder()
+                .success(true).orderId("12345").status("Fully Executed").executedPrice(17d).build());
+        engine.squareOff(anchor, 17d, AppNgTrading.BROKER_LIMIT_EXIT);
+        verify(sharekhan).placeExitOrder(argThat(order -> order.getId().equals(anchor.getId())
+                && order.getQuantity() == 3750 && order.getLots() == 3), any(), eq(17d));
+        var placed = trades.findById(anchor.getId()).orElseThrow();
+        assertThat(placed.getStatus()).isEqualTo(TriggeredTradeStatus.EXIT_ORDER_PLACED);
+        assertThat(placed.getQuantity()).isEqualTo(2500);
+
+        var now = java.time.LocalDateTime.now();
+        assertThat(limitGroup.filled(placed, "other-order", 3750, 17d, now)).isFalse();
+        assertThat(limitGroup.filled(placed, "12345", 2500, 17d, now)).isFalse();
+        assertThat(limitGroup.filled(placed, "12345", 3750, 17d, now)).isTrue();
+        assertThat(trades.findAllById(List.of(first.getId(), second.getId()))).allSatisfy(leg -> {
+            assertThat(leg.getStatus()).isEqualTo(TriggeredTradeStatus.EXITED_SUCCESS);
+            assertThat(leg.getExitPrice()).isEqualTo(17d);
+        }).extracting(TriggeredTradeSetupEntity::getPnl).containsExactlyInAnyOrder(3750d, 5000d);
+        assertThat(trades.findById(first.getId()).orElseThrow().getExitOrderId()).isNull();
+        assertThat(onlyPosition().getBrokerCredentialsId()).isNotEqualTo(account.getId());
+    }
+
+    @Test
+    void groupCancellationTargetsOneOrderAndRestoresAllLegs() throws Throwable {
+        var sharekhan = configureSharekhan();
+        var account = credentials.findByAppUserId(3L).getFirst();
+        var first = filledSharekhanLeg(account, 1, 14d);
+        var second = filledSharekhanLeg(account, 1, 15d);
+        var action = UUID.randomUUID();
+        trading.squareOff(second.getId(), action, 17d, null, false, account.getId(), true);
+        when(sharekhan.placeExitOrder(any(), any(), eq(17d))).thenReturn(org.com.sharekhan.dto.OrderPlacementResult.builder()
+                .success(true).orderId("45678").status("Pending").build());
+        engine.squareOff(trades.findById(second.getId()).orElseThrow(), 17d, AppNgTrading.BROKER_LIMIT_EXIT);
+        trading.squareOff(second.getId(), UUID.randomUUID(), null, action, true, account.getId(), true);
+        assertThat(trades.updateAppNgLimitCancel(second.getId(), "45678", AppNgTrading.CANCEL_QUEUED,
+                AppNgTrading.CANCEL_SUBMITTED)).isOne();
+        when(sharekhan.cancelAppNgLimit(any(), any(), eq("45678"))).thenReturn(true);
+        assertThat(engine.cancelAppNgBrokerLimit(second.getId(), "45678")).isTrue();
+        verify(sharekhan).cancelAppNgLimit(argThat(order -> order.getQuantity() == 2500
+                && order.getBrokerCredentialsId().equals(account.getId())), any(), eq("45678"));
+
+        var anchor = trades.findById(second.getId()).orElseThrow();
+        assertThat(limitGroup.cancelled(anchor, "other-order")).isFalse();
+        assertThat(limitGroup.cancelled(anchor, "45678")).isTrue();
+        verify(exitSubmissions).inactive(second.getId(), account.getId(), "45678");
+        assertThat(trades.findAllById(List.of(first.getId(), second.getId()))).allSatisfy(leg -> {
+            assertThat(leg.getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
+            assertThat(leg.getExitReason()).isNull();
+            assertThat(leg.getAppNgLimitId()).isNull();
+            assertThat(leg.getExitOrderId()).isNull();
+        });
+    }
+
+    @Test
+    void unsentGroupExpiresTogetherAndASeparateEndOfDayResetCannotReleaseAMember() {
+        configureSharekhan();
+        var account = credentials.findByAppUserId(3L).getFirst();
+        var first = filledSharekhanLeg(account, 1, 14d);
+        var second = filledSharekhanLeg(account, 1, 15d);
+        trading.squareOff(second.getId(), UUID.randomUUID(), 17d, null, false, account.getId(), true);
+        assertThat(engine.resetNonIntradayExitOrderIfInactive(first.getId()))
+                .isEqualTo(TradeExecutionService.EndOfDayExitResetResult.SKIPPED_NOT_ELIGIBLE);
+        assertThat(trades.claimAppNgExit(second.getId(), AppNgBrokerOrders.QUEUED, AppNgBrokerOrders.SUBMITTING)).isOne();
+        var anchor = trades.findById(second.getId()).orElseThrow();
+        assertThat(engine.expireAppNgLimitGroup(anchor)).isTrue();
+        assertThat(trades.findAllById(List.of(first.getId(), second.getId()))).allSatisfy(leg -> {
+            assertThat(leg.getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
+            assertThat(leg.getAppNgLimitId()).isNull();
+        });
+    }
+
+    private SharekhanBrokerService configureSharekhan() {
+        var sharekhan = mock(SharekhanBrokerService.class);
+        when(sharekhan.getBroker()).thenReturn(org.com.sharekhan.enums.Broker.SHAREKHAN);
+        when(sharekhan.supportsMcxOptions()).thenReturn(true);
+        when(brokers.getService("Sharekhan")).thenReturn(sharekhan);
+        ReflectionTestUtils.setField(engine, "brokerServiceFactory", new BrokerServiceFactory(List.of(simulator, sharekhan)));
+        return sharekhan;
+    }
+
+    private TriggeredTradeSetupEntity filledSharekhanLeg(BrokerCredentialsEntity account, int lots, double entry) {
+        return trades.saveAndFlush(TriggeredTradeSetupEntity.builder()
+                .source("app_ng").status(TriggeredTradeStatus.EXECUTED).appUserId(account.getAppUserId())
+                .brokerCredentialsId(account.getId()).scripCode(CALL_290).spotScripCode(FUTURE)
+                .symbol("NATURALGAS").exchange("MX").strikePrice(290d).optionType("CE")
+                .quantity(1250L * lots).lots(lots).actualEntryPrice(entry).build());
     }
 
     private void saveAccount(long user, String broker) {

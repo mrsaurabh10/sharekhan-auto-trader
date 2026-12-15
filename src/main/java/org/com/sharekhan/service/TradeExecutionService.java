@@ -4,6 +4,7 @@ import org.com.sharekhan.util.TradeSide;
 
 import org.com.sharekhan.exception.EntryNotReadyException;
 import com.sharekhan.http.exceptions.SharekhanAPIException;
+import org.com.sharekhan.appng.AppNgLimitGroup;
 import org.com.sharekhan.appng.AppNgTrading;
 import org.com.sharekhan.service.broker.SharekhanBrokerService;
 import com.sharekhan.model.OrderParams;
@@ -171,6 +172,9 @@ public class TradeExecutionService {
     private ExitChaseControlService exitControls;
     @Autowired
     private BrokerExitSubmissionStore exitSubmissions;
+    @org.springframework.beans.factory.annotation.Autowired
+    private AppNgLimitGroup appNgLimitGroup;
+
 
     private final ApplicationEventPublisher eventPublisher;
 
@@ -2942,6 +2946,10 @@ public class TradeExecutionService {
         // Re-load the trade from DB (within transaction) to avoid races. Claim the trade by setting status
         TriggeredTradeSetupEntity persisted = triggeredTradeRepo.findById(trade.getId())
                 .orElseThrow(() -> new RuntimeException("Trade not found: " + trade.getId()));
+        if (AppNgTrading.managedBrokerLimit(persisted)
+                && !(AppNgTrading.brokerLimit(persisted) && AppNgTrading.BROKER_LIMIT_EXIT.equals(exitReason))) {
+            throw new IllegalArgumentException("A Sharekhan sell limit already controls this position.");
+        }
         if (org.com.sharekhan.appng.AppNgTrading.owns(persisted.getSource())
                 && !(org.com.sharekhan.appng.AppNgTrading.MARKET_EXIT.equals(exitReason)
                 || org.com.sharekhan.appng.AppNgTrading.LIMIT_EXIT.equals(exitReason)
@@ -4550,7 +4558,7 @@ public class TradeExecutionService {
         }
 
         TriggeredTradeSetupEntity trade = triggeredTradeRepo.findById(tradeId).orElse(null);
-        if (trade == null || AppNgTrading.brokerLimit(trade)
+        if (trade == null || AppNgTrading.managedBrokerLimit(trade)
                 || Boolean.TRUE.equals(trade.getIntraday())
                 || !isResettableNonIntradayExitStatus(trade.getStatus())) {
             return EndOfDayExitResetResult.SKIPPED_NOT_ELIGIBLE;
@@ -4602,7 +4610,15 @@ public class TradeExecutionService {
         var context = resolveBrokerContext(trade.getBrokerCredentialsId(), trade.getAppUserId());
         return context != null && Objects.equals(trade.getBrokerCredentialsId(), context.getBrokerCredentialsId())
                 && brokerServiceFactory.getService(context.getBrokerName()) instanceof SharekhanBrokerService sharekhan
-                && sharekhan.cancelAppNgLimit(trade, context, orderId);
+                && sharekhan.cancelAppNgLimit(appNgLimitOrder(trade), context, orderId);
+    }
+
+    private TriggeredTradeSetupEntity appNgLimitOrder(TriggeredTradeSetupEntity trade) {
+        return appNgLimitGroup == null ? trade : appNgLimitGroup.orderTrade(trade);
+    }
+
+    public boolean expireAppNgLimitGroup(TriggeredTradeSetupEntity trade) {
+        return appNgLimitGroup != null && AppNgTrading.brokerLimit(trade) && appNgLimitGroup.expireUnsent(trade);
     }
 
     boolean releaseInactiveAppNgBrokerLimit(TriggeredTradeSetupEntity trade, String orderId) {
@@ -5040,8 +5056,9 @@ public class TradeExecutionService {
                     .build();
         }
 
-        TradeEventLogger.logOrderAttempt("EXIT", persisted, 1, "PLACE", safeExitPrice, persisted.getExitOrderId());
-        OrderPlacementResult result = brokerService.placeExitOrder(persisted, exitCtx, safeExitPrice);
+        var brokerOrder = brokerLimit ? appNgLimitOrder(persisted) : persisted;
+        TradeEventLogger.logOrderAttempt("EXIT", brokerOrder, 1, "PLACE", safeExitPrice, persisted.getExitOrderId());
+        OrderPlacementResult result = brokerService.placeExitOrder(brokerOrder, exitCtx, safeExitPrice);
         if (result == null) {
             result = OrderPlacementResult.builder()
                     .success(false)
@@ -5057,7 +5074,7 @@ public class TradeExecutionService {
             return result;
         }
 
-        TradeEventLogger.logOrderAccepted("EXIT", persisted, result, safeExitPrice);
+        TradeEventLogger.logOrderAccepted("EXIT", brokerOrder, result, safeExitPrice);
 
         // Persist exitOrderId using a native update first to avoid concurrency issues
         java.time.LocalDateTime placedAt = java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
@@ -5089,8 +5106,9 @@ public class TradeExecutionService {
             scheduleExitOrderChase(persisted);
         }
 
-        // If the broker response indicates the exit order was fully executed, mark trade exited immediately
-        if ("Fully Executed".equalsIgnoreCase(result.getStatus()) && result.getExecutedPrice() != null) {
+        // Grouped orders wait for exact broker history before allocating the shared fill.
+        if (brokerOrder == persisted && "Fully Executed".equalsIgnoreCase(result.getStatus())
+                && result.getExecutedPrice() != null) {
             try {
                 double exitPriceVal = result.getExecutedPrice();
                 Double pnlVal = result.getPnl();
@@ -5962,7 +5980,7 @@ public class TradeExecutionService {
         if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason()))
             return new ModifyExitOrderResult(false,"Reviewed combined-exit limits cannot be automatically changed");
 
-        if (trade != null && AppNgTrading.brokerLimit(trade))
+        if (trade != null && AppNgTrading.managedBrokerLimit(trade))
             return new ModifyExitOrderResult(false, "Cancel the Sharekhan sell limit before placing a new one.");
 
         if (trade == null || trade.getExitOrderId() == null || trade.getExitOrderId().isBlank()) {
@@ -6122,7 +6140,7 @@ public class TradeExecutionService {
         if (trade != null && org.com.sharekhan.coveredcall.CoveredCallCloseSession.REASON.equals(trade.getExitReason())) return false;
         if (trade == null || trade.getId() == null) return false;
         TriggeredTradeSetupEntity latest = triggeredTradeRepo.findById(trade.getId()).orElse(null);
-        if (latest == null || AppNgTrading.brokerLimit(latest)
+        if (latest == null || AppNgTrading.managedBrokerLimit(latest)
                 || latest.getExitOrderId() == null || latest.getExitOrderId().isBlank()
                 || (latest.getStatus() != TriggeredTradeStatus.TARGET_ORDER_PLACED
                     && latest.getStatus() != TriggeredTradeStatus.EXIT_TRIGGERED

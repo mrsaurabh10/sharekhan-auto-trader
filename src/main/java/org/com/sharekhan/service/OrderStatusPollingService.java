@@ -1,5 +1,6 @@
 package org.com.sharekhan.service;
 
+import org.com.sharekhan.appng.AppNgLimitGroup;
 import org.com.sharekhan.appng.AppNgTrading;
 import com.sharekhan.http.exceptions.SharekhanAPIException;
 import jakarta.annotation.PostConstruct;
@@ -50,6 +51,9 @@ import static org.com.sharekhan.service.TradeExecutionService.*;
 @RequiredArgsConstructor
 @Slf4j
 public class OrderStatusPollingService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private AppNgLimitGroup appNgLimitGroup;
+
 
     private final ScheduledExecutorService executor = Executors.newScheduledThreadPool(2);
     private final TriggeredTradeSetupRepository tradeRepo;
@@ -470,6 +474,16 @@ public class OrderStatusPollingService {
                     stopMonitoring(tradeKey);tradeExecutionService.brokerFundsMayBeReleased(currentTrade);
                     return; // Do not run entry hooks or submit an exit for an already flat broker position.
                 }
+                if (AppNgTrading.brokerLimit(currentTrade) && appNgLimitGroup != null) {
+                    var orderTrade = appNgLimitGroup.orderTrade(currentTrade);
+                    if (orderTrade != currentTrade) {
+                        if (reconcileLimitGroup(currentTrade, orderTrade, response, orderIdToMonitor)) {
+                            stopMonitoring(tradeKey);
+                            tradeExecutionService.notifyAppNgPositionChanged(currentTrade);
+                        }
+                        return;
+                    }
+                }
                 var inactiveLimit = AppNgTrading.brokerLimit(currentTrade)
                         ? sharekhanLimitInactivity(currentTrade, response, orderIdToMonitor) : LimitInactivity.UNCONFIRMED;
                 if (inactiveLimit == LimitInactivity.ZERO_FILL) {
@@ -728,6 +742,22 @@ public class OrderStatusPollingService {
             // An inactive exit chase gets one final reconciliation; never poll it indefinitely.
             if(socket && !sharekhanResting && registrations.get(tradeKey)==registration && registration.status()!=TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION)stopTimer(tradeKey);
         },250L,delay,TimeUnit.MILLISECONDS));
+    }
+
+    private boolean reconcileLimitGroup(TriggeredTradeSetupEntity anchor, TriggeredTradeSetupEntity orderTrade,
+                                        JSONObject history, String orderId) {
+        if (applySharekhanTargetFill(orderTrade, history, orderId)) {
+            if (!appNgLimitGroup.filled(anchor, orderId, orderTrade.getQuantity(),
+                    orderTrade.getExitPrice(), orderTrade.getExitedAt())) return false;
+            tradeExecutionService.brokerFundsMayBeReleased(anchor);
+            tradeExecutionService.releaseOptionFeedIfUnused(anchor.getExchange(), anchor.getScripCode());
+            return true;
+        }
+        return switch (sharekhanLimitInactivity(orderTrade, history, orderId)) {
+            case ZERO_FILL -> appNgLimitGroup.cancelled(anchor, orderId);
+            case REQUIRES_RECONCILIATION -> appNgLimitGroup.inactiveWithUnconfirmedQuantity(anchor, orderId);
+            case UNCONFIRMED -> false;
+        };
     }
 
     enum LimitInactivity { UNCONFIRMED, ZERO_FILL, REQUIRES_RECONCILIATION }

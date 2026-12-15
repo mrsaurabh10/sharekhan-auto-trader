@@ -54,11 +54,16 @@ public class AppNgTrading {
     public static final String MARKET_EXIT = "APP_NG_MARKET";
     public static final String LIMIT_EXIT = "APP_NG_LIMIT";
     public static final String BROKER_LIMIT_EXIT = "APP_NG_SHAREKHAN_LIMIT";
+    static final String BROKER_LIMIT_MEMBER = "APP_NG_SHAREKHAN_LIMIT_MEMBER";
     public static final String CANCEL_QUEUED = "APP_NG_LIMIT_CANCEL_QUEUED";
     public static final String CANCEL_SUBMITTED = "APP_NG_LIMIT_CANCEL_SUBMITTED";
 
     public static boolean brokerLimit(TriggeredTradeSetupEntity leg) {
         return owns(leg.getSource()) && BROKER_LIMIT_EXIT.equals(leg.getExitReason());
+    }
+
+    public static boolean managedBrokerLimit(TriggeredTradeSetupEntity leg) {
+        return brokerLimit(leg) || (owns(leg.getSource()) && BROKER_LIMIT_MEMBER.equals(leg.getExitReason()));
     }
 
     public static boolean confirmedBrokerOrderId(String id) {
@@ -443,10 +448,17 @@ public class AppNgTrading {
                 for (var leg : legs) {
                     leg.setAppNgLimitPrice(order.limit());
                     leg.setAppNgLimitId(order.actionId());
-                    if (sharekhan) queueLiveExit(leg, BROKER_LIMIT_EXIT);
+                    if (sharekhan && leg.getId() != order.revision()) {
+                        leg.setStatus(EXIT_TRIGGERED);
+                        leg.setExitReason(BROKER_LIMIT_MEMBER);
+                    }
                 }
-                if (sharekhan) return "Sell limit queued for Sharekhan";
                 trades.saveAll(legs);
+                if (sharekhan) {
+                    var anchor = legs.stream().filter(leg -> leg.getId() == order.revision()).findFirst().orElseThrow();
+                    queueLiveExit(anchor, BROKER_LIMIT_EXIT);
+                    return "Sell limit queued for Sharekhan";
+                }
                 return "Sell limit working";
             }
             double bid = market.book(order.optionId()).orElseThrow(() -> conflict("Waiting for a fresh option bid.")).getBestBid();

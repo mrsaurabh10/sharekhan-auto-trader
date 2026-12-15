@@ -145,7 +145,8 @@ class AppNgBrokerOrders {
             boolean expired = trade.getExitClaimedAt() == null
                     || trade.getExitClaimedAt().isBefore(LocalDateTime.now(MARKET_ZONE).minusSeconds(15));
             if (expired) {
-                restoreUnsentExit(trade, nativeLimit);
+                if (!nativeLimit || !execution.expireAppNgLimitGroup(trade))
+                    restoreUnsentExit(trade, nativeLimit);
                 return;
             }
             if (nativeLimit) {

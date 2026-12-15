@@ -20,6 +20,27 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
     java.util.List<TriggeredTradeSetupEntity> findTop50BySourceAndStatusAndReasonOrderByIdAsc(
             String source, TriggeredTradeStatus status, String reason);
 
+    @Query("""
+            select t from TriggeredTradeSetupEntity t
+            where t.source = 'app_ng' and t.appNgLimitId = :limitId and t.appUserId = :userId
+              and t.brokerCredentialsId = :accountId and t.scripCode = :contract and t.exitReason = 'APP_NG_SHAREKHAN_LIMIT_MEMBER'
+            order by t.id
+            """)
+    List<TriggeredTradeSetupEntity> findAppNgLimitMembers(@Param("limitId") java.util.UUID limitId,
+            @Param("userId") Long userId, @Param("accountId") Long accountId, @Param("contract") Integer contract);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select t from TriggeredTradeSetupEntity t
+            where t.source = 'app_ng' and t.appNgLimitId = :limitId and t.appUserId = :userId
+              and t.brokerCredentialsId = :accountId and t.scripCode = :contract
+              and (t.id = :anchorId or t.exitReason = 'APP_NG_SHAREKHAN_LIMIT_MEMBER')
+            order by t.id
+            """)
+    List<TriggeredTradeSetupEntity> lockAppNgLimitGroup(@Param("limitId") java.util.UUID limitId,
+            @Param("userId") Long userId, @Param("accountId") Long accountId, @Param("contract") Integer contract,
+            @Param("anchorId") Long anchorId);
+
     /** Include closed and partially filled/reconciled entries; an unfilled rejection consumes no setup. */
     @Query("""
         select t from TriggeredTradeSetupEntity t where t.appUserId=:user and t.brokerCredentialsId=:broker
