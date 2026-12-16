@@ -28,6 +28,7 @@ import static org.mockito.Mockito.*;
 
 class AppNgBrokerOrdersTest {
     private final AppNgMarket market = mock(AppNgMarket.class);
+    private final AppNgSharekhanSession brokerSession = mock(AppNgSharekhanSession.class);
     private final TriggerTradeRequestRepository requests = mock(TriggerTradeRequestRepository.class);
     private final TriggeredTradeSetupRepository trades = mock(TriggeredTradeSetupRepository.class);
     private final BrokerCredentialsRepository credentials = mock(BrokerCredentialsRepository.class);
@@ -36,11 +37,52 @@ class AppNgBrokerOrdersTest {
     private final TradingMessageService sources = mock(TradingMessageService.class);
     private final BrokerServiceFactory brokers = mock(BrokerServiceFactory.class);
     private final TradeExecutionService execution = mock(TradeExecutionService.class);
-    private final AppNgBrokerOrders worker = new AppNgBrokerOrders(market, requests, trades, credentials, routing, policy,
+    private final AppNgBrokerOrders worker = new AppNgBrokerOrders(market, brokerSession, requests, trades, credentials, routing, policy,
             sources, brokers, execution, mock(OrderExecutionDispatcher.class), mock(ApplicationEventPublisher.class));
+
+    @org.junit.jupiter.api.BeforeEach
+    void brokerSessionReady() {
+        when(brokerSession.ready(any(), any())).thenReturn(true);
+    }
 
     @Test
     void liveBuyUsesDurableRequestAndOriginalCredentialOnce() {
+        admitSharekhanEntry();
+        when(execution.execute(any(), eq(26.5), any())).thenReturn(TriggeredTradeSetupEntity.builder()
+                .triggerRequestId(10L).status(PLACED_PENDING_CONFIRMATION).build());
+
+        worker.submitEntry(10);
+        worker.submitEntry(10);
+        verify(execution).execute(argThat(trade -> trade.getTriggerRequestId() == 10
+                && trade.getBrokerCredentialsId() == 2 && trade.getAppUserId() == 1), eq(26.5), any());
+        verify(execution, never()).syncLinkedEntryRequestStatus(any(), any());
+    }
+
+    @Test
+    void preSubmissionAccountFailureClearsWaitingForBrokerConfirmation() {
+        admitSharekhanEntry();
+        var blocked = new org.com.sharekhan.exception.EntryNotReadyException("Broker connection expired.");
+        when(execution.execute(any(), eq(26.5), any())).thenThrow(blocked);
+
+        worker.submitEntry(10);
+
+        verify(requests).claimIfStatusEqualsWithOutcome(10L, ENTRY_SUBMITTING.name(), REJECTED.name(),
+                org.com.sharekhan.exception.EntryNotReadyException.NO_ORDER_REASON, blocked.getMessage());
+        verify(requests, never()).claimIfStatusEqualsWithOutcome(eq(10L), eq(ENTRY_SUBMITTING.name()),
+                eq(ENTRY_SUBMITTING.name()), anyString(), anyString());
+    }
+
+    @Test
+    void failedReconnectDoesNotSubmitTheBuy() {
+        admitSharekhanEntry();
+        when(brokerSession.ready(1L, 2L)).thenReturn(false);
+        worker.submitEntry(10);
+        verifyNoInteractions(execution);
+        verify(requests).claimIfStatusEqualsWithOutcome(10L, ENTRY_SUBMITTING.name(), REJECTED.name(),
+                "APP_NG_ACCOUNT_NOT_READY", "Could not reconnect the broker account. No order submitted.");
+    }
+
+    private void admitSharekhanEntry() {
         var request = TriggerTradeRequestEntity.builder().id(10L).scripCode(100).spotScripCode(101)
                 .appUserId(1L).brokerCredentialsId(2L).entryPrice(26.5).lots(1).quantity(1250L)
                 .createdAt(LocalDateTime.now(AppNgMarket.MARKET_ZONE)).source("app_ng").build();
@@ -56,14 +98,6 @@ class AppNgBrokerOrdersTest {
         when(brokers.getService("Sharekhan")).thenReturn(adapter);
         when(adapter.supportsMcxOptions()).thenReturn(true);
         when(market.book(100)).thenReturn(Optional.of(quote));
-        when(execution.execute(any(), eq(26.5), any())).thenReturn(TriggeredTradeSetupEntity.builder()
-                .triggerRequestId(10L).status(PLACED_PENDING_CONFIRMATION).build());
-
-        worker.submitEntry(10);
-        worker.submitEntry(10);
-        verify(execution).execute(argThat(trade -> trade.getTriggerRequestId() == 10
-                && trade.getBrokerCredentialsId() == 2 && trade.getAppUserId() == 1), eq(26.5), any());
-        verify(execution, never()).syncLinkedEntryRequestStatus(any(), any());
     }
 
     @Test
@@ -99,6 +133,8 @@ class AppNgBrokerOrdersTest {
     void cancellationClaimsOnlyTheExactBrokerOrderOnce() throws Throwable {
         when(trades.updateAppNgLimitCancel(21, "1234", AppNgTrading.CANCEL_QUEUED, AppNgTrading.CANCEL_SUBMITTED))
                 .thenReturn(1, 0);
+        when(trades.findById(21L)).thenReturn(Optional.of(TriggeredTradeSetupEntity.builder()
+                .id(21L).appUserId(1L).brokerCredentialsId(2L).build()));
         when(execution.cancelAppNgBrokerLimit(21, "1234")).thenReturn(true);
 
         worker.submitCancel(new AppNgBrokerOrders.Cancel(21, "unrelated"));

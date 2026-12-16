@@ -2632,7 +2632,16 @@ public class TradeExecutionService {
 //                }
 //            }
 
-            if (onboardingAccess != null) onboardingAccess.requireOnboardedReady(trigger.getAppUserId(), trigger.getBrokerCredentialsId());
+            if (onboardingAccess != null) {
+                try {
+                    onboardingAccess.requireOnboardedReady(trigger.getAppUserId(), trigger.getBrokerCredentialsId());
+                } catch (org.springframework.web.server.ResponseStatusException | org.springframework.security.access.AccessDeniedException blocked) {
+                    if (AppNgTrading.owns(trigger.getSource())) {
+                        throw new EntryNotReadyException("Connect your broker account and enable trading before placing this order.");
+                    }
+                    throw blocked;
+                }
+            }
             BrokerContext ctx = resolveBrokerContext(trigger.getBrokerCredentialsId(), trigger.getAppUserId());
             if (!isBrokerContextUsable(ctx)) {
                 throw new IllegalStateException("No active broker configured for this user");

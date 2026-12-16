@@ -1,5 +1,10 @@
 package org.com.sharekhan.auth;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.com.sharekhan.SharekhanTokenFetcher;
@@ -13,6 +18,9 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class SharekhanAuthProvider implements BrokerAuthProvider {
+
+    private static final ObjectMapper JWT_PAYLOAD = new ObjectMapper();
+    private static final long FALLBACK_SECONDS = Duration.ofHours(8).toSeconds();
 
     private final SharekhanProperties props;
     private final SharekhanTokenFetcher fetcher;
@@ -53,8 +61,7 @@ public class SharekhanAuthProvider implements BrokerAuthProvider {
                 throw new RuntimeException("Sharekhan token fetcher returned no token");
             }
 
-            long expiresIn = 8L * 60 * 60; // conservative default
-            return new AuthTokenResult(token, expiresIn);
+            return new AuthTokenResult(token, lifetimeSeconds(token, Instant.now()));
         } catch (Exception e) {
             log.error("❌ Sharekhan login failed", e);
             throw new RuntimeException("Sharekhan login failed: " + e.getMessage(), e);
@@ -92,14 +99,28 @@ public class SharekhanAuthProvider implements BrokerAuthProvider {
                 throw new RuntimeException("Sharekhan token fetcher returned no token");
             }
 
-            long expiresIn = 8L * 60 * 60; // conservative default
-            return new AuthTokenResult(token, expiresIn);
+            return new AuthTokenResult(token, lifetimeSeconds(token, Instant.now()));
         } catch (Exception e) {
             log.warn("Sharekhan authentication failed for broker credential {} ({})", creds.getId(), e.getClass().getSimpleName());
             // Browser automation exceptions can contain filled values. Do not retain their text or cause.
             throw new IllegalStateException("Sharekhan authentication failed");
         }
     }
+    // Used for scheduling only. Sharekhan still validates the token at the broker.
+    static long lifetimeSeconds(String token, Instant now) {
+        String[] fragments = token.split("\\.", -1);
+        if (fragments.length != 3) return FALLBACK_SECONDS;
+        try {
+            var expiry = JWT_PAYLOAD.readTree(Base64.getUrlDecoder().decode(fragments[1])).path("exp");
+            if (!expiry.isIntegralNumber() || !expiry.canConvertToLong()) return FALLBACK_SECONDS;
+            long remaining = expiry.longValue() - now.getEpochSecond();
+            if (remaining <= 60) throw new IllegalStateException("Sharekhan returned an expired or expiring token");
+            return Math.min(remaining, Duration.ofHours(24).toSeconds());
+        } catch (IOException | IllegalArgumentException unreadable) {
+            return FALLBACK_SECONDS;
+        }
+    }
+
     private String decryptRequired(String value) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("Complete all required broker credentials");
         return cryptoService.decrypt(value);

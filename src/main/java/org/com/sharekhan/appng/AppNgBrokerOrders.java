@@ -3,6 +3,7 @@ package org.com.sharekhan.appng;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
+import org.com.sharekhan.exception.EntryNotReadyException;
 import org.com.sharekhan.repository.BrokerCredentialsRepository;
 import org.com.sharekhan.repository.TriggerTradeRequestRepository;
 import org.com.sharekhan.repository.TriggeredTradeSetupRepository;
@@ -35,6 +36,7 @@ class AppNgBrokerOrders {
     record Cancel(long tradeId, String brokerOrderId) {}
 
     private final AppNgMarket market;
+    private final AppNgSharekhanSession brokerSession;
     private final TriggerTradeRequestRepository requests;
     private final TriggeredTradeSetupRepository trades;
     private final BrokerCredentialsRepository credentials;
@@ -78,6 +80,11 @@ class AppNgBrokerOrders {
                         "APP_NG_ACCOUNT_NO_LONGER_ELIGIBLE", "No broker order submitted.");
                 return;
             }
+            if (!brokerSession.ready(request.getAppUserId(), request.getBrokerCredentialsId())) {
+                requests.claimIfStatusEqualsWithOutcome(id, ENTRY_SUBMITTING.name(), REJECTED.name(),
+                        "APP_NG_ACCOUNT_NOT_READY", "Could not reconnect the broker account. No order submitted.");
+                return;
+            }
             var now = LocalDateTime.now(MARKET_ZONE);
             var book = market.book(request.getScripCode());
             if (request.getCreatedAt().isBefore(now.minusSeconds(15)) || book.isEmpty()
@@ -101,6 +108,9 @@ class AppNgBrokerOrders {
             } else if (result.getStatus() == REJECTED) {
                 execution.syncLinkedEntryRequestStatus(result, REJECTED);
             }
+        } catch (EntryNotReadyException blocked) {
+            requests.claimIfStatusEqualsWithOutcome(id, ENTRY_SUBMITTING.name(), REJECTED.name(),
+                    EntryNotReadyException.NO_ORDER_REASON, blocked.getMessage());
         } catch (Exception failed) {
             log.warn("App NG entry request {} needs broker reconciliation", id, failed);
         } finally {
@@ -128,7 +138,9 @@ class AppNgBrokerOrders {
         if (!confirmedBrokerOrderId(orderId)
                 || trades.updateAppNgLimitCancel(id, orderId, CANCEL_QUEUED, CANCEL_SUBMITTED) != 1) return;
         try {
-            if (!execution.cancelAppNgBrokerLimit(id, orderId))
+            var trade = trades.findById(id).orElse(null);
+            if (trade == null || !brokerSession.ready(trade.getAppUserId(), trade.getBrokerCredentialsId())
+                    || !execution.cancelAppNgBrokerLimit(id, orderId))
                 trades.updateAppNgLimitCancel(id, orderId, CANCEL_SUBMITTED, null);
         } catch (com.sharekhan.http.exceptions.SharekhanAPIException | Exception failed) {
             log.warn("App NG cancellation for trade {} order {} awaits broker reconciliation", id, orderId);
@@ -142,9 +154,8 @@ class AppNgBrokerOrders {
         try {
             var trade = trades.findById(id).orElseThrow();
             boolean nativeLimit = brokerLimit(trade);
-            boolean expired = trade.getExitClaimedAt() == null
-                    || trade.getExitClaimedAt().isBefore(LocalDateTime.now(MARKET_ZONE).minusSeconds(15));
-            if (expired) {
+            if (expired(trade) || !brokerSession.ready(trade.getAppUserId(), trade.getBrokerCredentialsId())
+                    || expired(trade)) {
                 if (!nativeLimit || !execution.expireAppNgLimitGroup(trade))
                     restoreUnsentExit(trade, nativeLimit);
                 return;
@@ -165,6 +176,11 @@ class AppNgBrokerOrders {
         } finally {
             events.publishEvent(new AppNgStream.PositionChanged());
         }
+    }
+
+    private boolean expired(TriggeredTradeSetupEntity trade) {
+        return trade.getExitClaimedAt() == null
+                || trade.getExitClaimedAt().isBefore(LocalDateTime.now(MARKET_ZONE).minusSeconds(15));
     }
 
     private void restoreUnsentExit(TriggeredTradeSetupEntity trade, boolean nativeLimit) {
