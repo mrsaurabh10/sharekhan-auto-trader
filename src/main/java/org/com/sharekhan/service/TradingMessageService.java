@@ -9,6 +9,7 @@ import org.com.sharekhan.entity.BrokerCredentialsEntity;
 import org.com.sharekhan.entity.TriggerTradeRequestEntity;
 import org.com.sharekhan.entity.TriggeredTradeSetupEntity;
 import org.com.sharekhan.enums.TriggeredTradeStatus;
+import org.com.sharekhan.repository.ScriptMasterRepository;
 import org.com.sharekhan.repository.TriggerTradeRequestRepository;
 import org.com.sharekhan.repository.TriggeredTradeSetupRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,7 +20,11 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.lang.reflect.Method;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -54,6 +59,9 @@ public class TradingMessageService {
     @Autowired
     private StockAtrTradeService stockAtrTradeService;
 
+    @Autowired
+    private ScriptMasterRepository scriptMasterRepository;
+
     private final TradingSignalParser parserChain = new ParserChain(
             new StockAtrSignalParser(),
             new SpotTelegramSignalParser(),
@@ -68,6 +76,8 @@ public class TradingMessageService {
     private final ConcurrentMap<String, Long> processedMessageIds = new ConcurrentHashMap<>();
     private static final long DEDUPE_TTL_MS = 5 * 60 * 1000L; // keep dedupe keys for 5 minutes
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final DateTimeFormatter CONTRACT_EXPIRY_FORMAT = DateTimeFormatter
+            .ofPattern("dd/MM/uuuu").withResolverStyle(ResolverStyle.STRICT);
     private static final double INVALID_OPTION_TARGET_FALLBACK_GAIN_PERCENT = 10.0d;
     private static final double OPTION_PRICE_TICK = 0.05d;
 
@@ -135,14 +145,22 @@ public class TradingMessageService {
                 base.setSource(source);
             }
 
-            if (isSameDayStockBazaariDuplicate(base)) {
-                System.out.println("⏭️ Skipping duplicate StockBazaari signal for all users: "
-                        + base.getInstrument() + " " + base.getOptionType());
-                return;
-            }
-
             // Place order for eligible broker credentials: create a separate request per broker credentials row
             try {
+                if (parsed.get("expiryMonth") instanceof Integer month) {
+                    Integer year = (Integer) parsed.get("expiryYear");
+                    if (!resolveListedExpiry(base, month, year, LocalDate.now(MARKET_ZONE))) {
+                        System.err.println("No eligible listed monthly option expiry for " + base.getInstrument()
+                                + " " + base.getOptionType() + " in month " + month
+                                + (year == null ? "" : "/" + year));
+                        return;
+                    }
+                }
+                if (isSameDayStockBazaariDuplicate(base)) {
+                    System.out.println("⏭️ Skipping duplicate StockBazaari signal for all users: "
+                            + base.getInstrument() + " " + base.getOptionType());
+                    return;
+                }
                 placeForEligibleBrokerCredentials(base);
             } catch (Exception e) {
                 System.err.println("Failed to place order for eligible broker credentials: " + e.getMessage());
@@ -153,6 +171,29 @@ public class TradingMessageService {
             System.out.println("✅ Parsed message handled" + (uniqueId != null ? " (uid=" + uniqueId + ")" : ""));
         } else {
             System.out.println("⚠️ No parser matched message" + (uniqueId != null ? " (uid=" + uniqueId + ")" : ""));
+        }
+    }
+
+    boolean resolveListedExpiry(TriggerRequest request, int month, Integer year, LocalDate today) {
+        int expiryYear = year == null ? today.getYear() + (month < today.getMonthValue() ? 1 : 0) : year;
+        YearMonth expiryMonth = YearMonth.of(expiryYear, month);
+        // Use the underlying's listed dates so a missing monthly strike cannot select a weekly series.
+        Optional<LocalDate> expiry = scriptMasterRepository
+                .findAllOptionExpiriesByTradingSymbolAndOptionType(request.getInstrument(), request.getOptionType())
+                .stream()
+                .map(TradingMessageService::parseContractExpiry)
+                .filter(Objects::nonNull)
+                .filter(date -> YearMonth.from(date).equals(expiryMonth) && !date.isBefore(today))
+                .max(Comparator.naturalOrder());
+        expiry.ifPresent(date -> request.setExpiry(date.format(CONTRACT_EXPIRY_FORMAT)));
+        return expiry.isPresent();
+    }
+
+    private static LocalDate parseContractExpiry(String expiry) {
+        try {
+            return LocalDate.parse(expiry, CONTRACT_EXPIRY_FORMAT);
+        } catch (DateTimeParseException e) {
+            return null;
         }
     }
 

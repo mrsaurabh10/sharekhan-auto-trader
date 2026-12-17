@@ -2,10 +2,6 @@ package org.com.sharekhan.parser;
 
 import org.junit.jupiter.api.Test;
 
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.YearMonth;
-import java.time.format.DateTimeFormatter;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,7 +35,8 @@ class SpotTelegramSignalParserTest {
         assertEquals("219.50", result.get("target2"));
         assertEquals("222.00", result.get("target3"));
         assertEquals(212.12, (Double) result.get("stopLoss"), 0.01);
-        assertEquals(expectedMayExpiry(), result.get("expiry"));
+        assertEquals(5, result.get("expiryMonth"));
+        assertNull(result.get("expiry"));
         assertEquals(true, result.get("useSpotPrice"));
         assertEquals(true, result.get("useSpotForEntry"));
         assertEquals(true, result.get("useSpotForSl"));
@@ -82,7 +79,8 @@ class SpotTelegramSignalParserTest {
         assertEquals("203.50", result.get("target2"));
         assertEquals("201.00", result.get("target3"));
         assertEquals(212.12, (Double) result.get("stopLoss"), 0.01);
-        assertEquals(expectedMayExpiry(), result.get("expiry"));
+        assertEquals(5, result.get("expiryMonth"));
+        assertNull(result.get("expiry"));
         assertEquals(true, result.get("useSpotPrice"));
         assertEquals(true, result.get("useSpotForEntry"));
         assertEquals(true, result.get("useSpotForSl"));
@@ -113,29 +111,12 @@ class SpotTelegramSignalParserTest {
         assertEquals("10204.45", result.get("target2"));
         assertEquals("10250.00", result.get("target3"));
         assertEquals(10066.65, (Double) result.get("stopLoss"), 0.01);
-        assertEquals(expectedMayExpiry(), result.get("expiry"));
+        assertEquals(5, result.get("expiryMonth"));
+        assertNull(result.get("expiry"));
         assertEquals(true, result.get("useSpotPrice"));
         assertEquals(true, result.get("useSpotForEntry"));
         assertEquals(true, result.get("useSpotForSl"));
         assertEquals(true, result.get("useSpotForTarget"));
         assertFalse(result.containsKey("quickTrade"));
-    }
-
-    private String expectedMayExpiry() {
-        LocalDate today = LocalDate.now();
-        int year = today.getYear();
-        LocalDate expiry = lastTuesdayOfMay(year);
-        if ((today.getMonthValue() == 5 && !expiry.isAfter(today)) || today.getMonthValue() > 5) {
-            expiry = lastTuesdayOfMay(year + 1);
-        }
-        return expiry.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
-    }
-
-    private LocalDate lastTuesdayOfMay(int year) {
-        LocalDate date = YearMonth.of(year, 5).atEndOfMonth();
-        while (date.getDayOfWeek() != DayOfWeek.TUESDAY) {
-            date = date.minusDays(1);
-        }
-        return date;
     }
 }

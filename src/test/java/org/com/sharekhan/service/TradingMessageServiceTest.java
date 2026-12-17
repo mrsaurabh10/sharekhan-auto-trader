@@ -3,23 +3,78 @@ package org.com.sharekhan.service;
 import org.com.sharekhan.dto.TriggerRequest;
 import org.com.sharekhan.dto.CloseTradesRequest;
 import org.com.sharekhan.dto.CloseTradesResponse;
+import org.com.sharekhan.repository.ScriptMasterRepository;
 import org.com.sharekhan.repository.TriggerTradeRequestRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
 
 class TradingMessageServiceTest {
+
+    @Test
+    void resolvesJanuaryFromTheListedMonthlyExpiryAcrossTheYearBoundary() {
+        TradingMessageService service = new TradingMessageService();
+        ScriptMasterRepository scripts = mock(ScriptMasterRepository.class);
+        ReflectionTestUtils.setField(service, "scriptMasterRepository", scripts);
+        when(scripts.findAllOptionExpiriesByTradingSymbolAndOptionType("MOTHERSON", "CE"))
+                .thenReturn(List.of("29/12/2026", "12/01/2027", "25/01/2027", "23/02/2027", "25/01/2028"));
+        TriggerRequest request = new TriggerRequest();
+        request.setInstrument("MOTHERSON");
+        request.setOptionType("CE");
+
+        assertTrue(service.resolveListedExpiry(request, 1, null, LocalDate.of(2026, 12, 16)));
+        assertThat(request.getExpiry()).isEqualTo("25/01/2027");
+        assertFalse(service.resolveListedExpiry(request, 1, null, LocalDate.of(2027, 1, 26)));
+    }
+
+    @Test
+    void telegramRoutesTheListedExpiryAndSkipsTheSignalWhenItsMonthIsMissing() {
+        TradingMessageService service = spy(new TradingMessageService());
+        ScriptMasterRepository scripts = mock(ScriptMasterRepository.class);
+        BrokerRoutingService routing = mock(BrokerRoutingService.class);
+        ReflectionTestUtils.setField(service, "scriptMasterRepository", scripts);
+        ReflectionTestUtils.setField(service, "brokerRoutingService", routing);
+        YearMonth nextMonth = YearMonth.now(ZoneId.of("Asia/Kolkata")).plusMonths(1);
+        String listedExpiry = nextMonth.atDay(25).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
+        String message = """
+                BUY MOTHERSON 180 CE above 4
+                TARGET 4.50 5.50
+                SL 3
+                %s EXPIRY
+                LOTS 1
+                """.formatted(nextMonth.format(DateTimeFormatter.ofPattern("MMM", Locale.ENGLISH)));
+
+        when(scripts.findAllOptionExpiriesByTradingSymbolAndOptionType("MOTHERSON", "CE"))
+                .thenReturn(List.of("invalid"), List.of("invalid", listedExpiry));
+        service.handleRawMessage(message, "telegram", "missing-month");
+        verify(routing, never()).resolveFanOutTargets(any());
+
+        service.handleRawMessage(message, "telegram", "listed-month");
+        ArgumentCaptor<TriggerRequest> request = ArgumentCaptor.forClass(TriggerRequest.class);
+        verify(routing).resolveFanOutTargets(request.capture());
+        assertThat(request.getValue().getExpiry()).isEqualTo(listedExpiry);
+        assertThat(request.getValue().getStrikePrice()).isEqualTo(180.0);
+        assertThat(request.getValue().getQuantity()).isEqualTo(1);
+    }
 
     @Test
     void sharekhanUpdateAlwaysScopesContractCloseToSharekhanSource() {

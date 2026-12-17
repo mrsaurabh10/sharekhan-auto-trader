@@ -1,12 +1,7 @@
 package org.com.sharekhan.parser;
 
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.YearMonth;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -72,12 +67,6 @@ public class SpotTelegramSignalParser implements TradingSignalParser {
             return null;
         }
 
-        String expiry = lines.stream()
-                .filter(this::isExpiryLine)
-                .findFirst()
-                .map(line -> parseExpiry(line, symbol))
-                .orElse(null);
-
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("source", "telegram");
         result.put("action", action);
@@ -89,7 +78,7 @@ public class SpotTelegramSignalParser implements TradingSignalParser {
         result.put("target2", targets.size() > 1 ? targets.get(1) : null);
         result.put("target3", targets.size() > 2 ? targets.get(2) : null);
         result.put("stopLoss", stopLoss);
-        result.put("expiry", expiry);
+        TelegramExpiry.parseInto(result, lines.stream().filter(line -> !line.equals(tradeLine)));
         result.put("exchange", null);
         result.put("intraday", !text.toUpperCase(Locale.ROOT).contains("BTST"));
         result.put("useSpotPrice", true);
@@ -119,60 +108,6 @@ public class SpotTelegramSignalParser implements TradingSignalParser {
             values.add(matcher.group());
         }
         return values;
-    }
-
-    private boolean isExpiryLine(String line) {
-        String upper = line.toUpperCase(Locale.ROOT);
-        return monthMap().keySet().stream().anyMatch(upper::contains);
-    }
-
-    private String parseExpiry(String rawExpiry, String symbol) {
-        Integer month = null;
-        String upper = rawExpiry.toUpperCase(Locale.ROOT);
-        for (String token : upper.split("[^A-Z]+")) {
-            Integer parsedMonth = monthMap().get(token);
-            if (parsedMonth != null) {
-                month = parsedMonth;
-                break;
-            }
-        }
-        if (month == null) {
-            return null;
-        }
-
-        LocalDate today = LocalDate.now();
-        int year = today.getYear();
-        DayOfWeek expiryDay = "SENSEX".equalsIgnoreCase(symbol) ? DayOfWeek.THURSDAY : DayOfWeek.TUESDAY;
-        LocalDate expiry = lastWeekdayOfMonth(year, month, expiryDay);
-        if ((today.getMonthValue() == month && !expiry.isAfter(today)) || today.getMonthValue() > month) {
-            expiry = lastWeekdayOfMonth(year + 1, month, expiryDay);
-        }
-        return expiry.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"));
-    }
-
-    private LocalDate lastWeekdayOfMonth(int year, int month, DayOfWeek dayOfWeek) {
-        LocalDate date = YearMonth.of(year, month).atEndOfMonth();
-        while (date.getDayOfWeek() != dayOfWeek) {
-            date = date.minusDays(1);
-        }
-        return date;
-    }
-
-    private Map<String, Integer> monthMap() {
-        Map<String, Integer> months = new HashMap<>();
-        months.put("JANUARY", 1); months.put("JAN", 1);
-        months.put("FEBRUARY", 2); months.put("FEB", 2);
-        months.put("MARCH", 3); months.put("MAR", 3);
-        months.put("APRIL", 4); months.put("APR", 4);
-        months.put("MAY", 5);
-        months.put("JUNE", 6); months.put("JUN", 6);
-        months.put("JULY", 7); months.put("JUL", 7);
-        months.put("AUGUST", 8); months.put("AUG", 8);
-        months.put("SEPTEMBER", 9); months.put("SEP", 9);
-        months.put("OCTOBER", 10); months.put("OCT", 10);
-        months.put("NOVEMBER", 11); months.put("NOV", 11);
-        months.put("DECEMBER", 12); months.put("DEC", 12);
-        return months;
     }
 
     private Double tryParseDouble(String value) {

@@ -3,9 +3,6 @@ package org.com.sharekhan.parser;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
-import java.time.DayOfWeek;
-import java.time.LocalDate;
-import java.time.YearMonth;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -197,7 +194,8 @@ class TelegramSignalParserTest {
         assertEquals("43", result.get("target2"));
         assertEquals("46", result.get("target3"));
         assertEquals(32.0, (Double) result.get("stopLoss"), 0.01);
-        assertEquals(lastTuesdayOfAugust().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy")), result.get("expiry"));
+        assertEquals(8, result.get("expiryMonth"));
+        assertNull(result.get("expiry"));
     }
 
     @Test
@@ -221,21 +219,29 @@ class TelegramSignalParserTest {
         assertEquals(true, result.get("tslEnabled"));
     }
 
-    private LocalDate lastTuesdayOfAugust() {
-        LocalDate today = LocalDate.now();
-        int year = today.getYear();
-        LocalDate expiry = lastWeekdayOfMonth(year, 8, DayOfWeek.TUESDAY);
-        if (!expiry.isAfter(today)) {
-            expiry = lastWeekdayOfMonth(year + 1, 8, DayOfWeek.TUESDAY);
-        }
-        return expiry;
-    }
+    @Test
+    void distinguishesMonthAndYearFromAnExplicitDay() {
+        String message = """
+                BUY MOTHERSON 180 CE above 4
+                TARGET 4.50 5.50
+                SL 3
+                %s
+                LOTS 1
+                """;
 
-    private LocalDate lastWeekdayOfMonth(int year, int month, DayOfWeek weekday) {
-        LocalDate date = YearMonth.of(year, month).atEndOfMonth();
-        while (date.getDayOfWeek() != weekday) {
-            date = date.minusDays(1);
-        }
-        return date;
+        Map<String, Object> monthOnly = parser.parse(message.formatted("JAN EXPIRY"));
+        assertEquals(1, monthOnly.get("expiryMonth"));
+        assertEquals(1, monthOnly.get("quantity"));
+        assertNull(monthOnly.get("expiry"));
+
+        Map<String, Object> monthAndYear = parser.parse(message.formatted("JANUARY 2027 EXPIRY"));
+        assertEquals(1, monthAndYear.get("expiryMonth"));
+        assertEquals(2027, monthAndYear.get("expiryYear"));
+        assertNull(monthAndYear.get("expiry"));
+
+        Map<String, Object> explicitDay = parser.parse(message.formatted("25 JAN 2027 EXPIRY"));
+        assertEquals("25/01/2027", explicitDay.get("expiry"));
+        assertFalse(explicitDay.containsKey("expiryMonth"));
+        assertEquals("25/01/2027", parser.parse(message.formatted("25JAN2027 EXPIRY")).get("expiry"));
     }
 }

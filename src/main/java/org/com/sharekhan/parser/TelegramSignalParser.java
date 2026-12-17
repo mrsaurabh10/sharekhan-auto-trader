@@ -3,6 +3,7 @@ package org.com.sharekhan.parser;
 import java.util.*;
 import java.util.regex.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class TelegramSignalParser implements TradingSignalParser {
     private static final Pattern QUICK_PATTERN = Pattern.compile(
@@ -178,11 +179,6 @@ public class TelegramSignalParser implements TradingSignalParser {
             stopLossText = slVal.replaceAll("(?i)^SL[\\s:\\-]*", "").trim();
         }
 
-        String expiryRaw = lines.stream()
-                .filter(this::isExpiryLine)
-                .findFirst()
-                .orElse(null);
-        
         Integer quantity = null;
         // Preserve line boundaries here.  Flattening the message makes an SL
         // value on one line look like '<SL> LOTS' when the next line starts
@@ -196,8 +192,6 @@ public class TelegramSignalParser implements TradingSignalParser {
                 // Leave quantity unset so the user's configured lot size applies.
             }
         }
-
-        String expiryFormatted = parseExpiry(expiryRaw, symbol);
 
         Double stopLoss = stopLossText != null ?
                 Optional.ofNullable(tryParseDouble(stopLossText)).orElse(entry != null ? entry * 0.90 : 0.0) :
@@ -224,7 +218,7 @@ public class TelegramSignalParser implements TradingSignalParser {
         result.put("target2", target2);
         result.put("target3", target3);
         result.put("stopLoss", stopLoss);
-        result.put("expiry", expiryFormatted);
+        TelegramExpiry.parseInto(result, lines.stream().filter(line -> !line.equals(tradeLine)));
         result.put("exchange", null);
 
         // Set intraday false if "BTST" present anywhere in original message
@@ -303,7 +297,7 @@ public class TelegramSignalParser implements TradingSignalParser {
         result.put("strike", tradeMatcher.group(3));
         result.put("optionType", tradeMatcher.group(4).toUpperCase(Locale.ROOT));
         result.put("entry", tryParseDouble(triggerMatcher.group(1)));
-        result.put("expiry", parseExpiry(tradeMatcher.group(2), tradeMatcher.group(1)));
+        TelegramExpiry.parseInto(result, Stream.of(tradeMatcher.group(2)));
         result.put("exchange", null);
         result.put("intraday", true);
         if (targetMatcher.find()) {
@@ -336,127 +330,6 @@ public class TelegramSignalParser implements TradingSignalParser {
             return false;
         }
         return BREAKOUT_KEYWORD_PATTERN.matcher(text).find();
-    }
-
-    private boolean isExpiryLine(String line) {
-        if (line == null) return false;
-        String upper = line.toUpperCase();
-        List<String> months = Arrays.asList("JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                "JUL", "AUG", "SEP", "OCT", "NOV", "DEC");
-        return months.stream().anyMatch(upper::contains);
-    }
-
-    private String parseExpiry(String rawExpiry, String symbolUpper) {
-        if (rawExpiry == null || rawExpiry.isBlank()) {
-            return null;
-        }
-
-        java.time.format.DateTimeFormatter fmt = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy");
-        java.time.LocalDate today = java.time.LocalDate.now();
-        java.time.LocalDate expiry = null;
-
-        Integer dayFromText = null;
-        Integer monthFromText = null;
-        Integer yearFromText = null;
-
-        String upper = rawExpiry.trim().toUpperCase(Locale.ROOT);
-
-        // Try to parse day from strings like "30 MARCH"
-        Pattern dayPattern = Pattern.compile("(\\d{1,2})");
-        Matcher dayMatcher = dayPattern.matcher(upper);
-        if (dayMatcher.find()) {
-            try {
-                dayFromText = Integer.parseInt(dayMatcher.group(1));
-            } catch (NumberFormatException e) {
-                // Ignore if not a valid number
-            }
-        }
-
-        // Try to parse year from strings like "MARCH 2026"
-        Pattern yearPattern = Pattern.compile("(20\\d{2})");
-        Matcher yearMatcher = yearPattern.matcher(upper);
-        if (yearMatcher.find()) {
-            try {
-                yearFromText = Integer.parseInt(yearMatcher.group(1));
-            } catch (NumberFormatException e) {
-                // Ignore
-            }
-        }
-
-        // Month token parsing (JAN/JANUARY etc.)
-        Map<String, Integer> monthMap = new HashMap<>();
-        monthMap.put("JANUARY", 1); monthMap.put("JAN", 1);
-        monthMap.put("FEBRUARY", 2); monthMap.put("FEB", 2);
-        monthMap.put("MARCH", 3); monthMap.put("MAR", 3);
-        monthMap.put("APRIL", 4); monthMap.put("APR", 4);
-        monthMap.put("MAY", 5);
-        monthMap.put("JUNE", 6); monthMap.put("JUN", 6);
-        monthMap.put("JULY", 7); monthMap.put("JUL", 7);
-        monthMap.put("AUGUST", 8); monthMap.put("AUG", 8);
-        monthMap.put("SEPTEMBER", 9); monthMap.put("SEP", 9);
-        monthMap.put("OCTOBER", 10); monthMap.put("OCT", 10);
-        monthMap.put("NOVEMBER", 11); monthMap.put("NOV", 11);
-        monthMap.put("DECEMBER", 12); monthMap.put("DEC", 12);
-        for (String token : upper.split("[^A-Z]+")) {
-            if (token == null || token.isEmpty()) continue;
-            Integer m = monthMap.get(token);
-            if (m != null) { monthFromText = m; break; }
-        }
-
-        if (dayFromText != null && monthFromText != null) {
-            int year;
-            if (yearFromText != null) {
-                year = yearFromText;
-            } else {
-                year = today.getYear();
-            }
-
-            try {
-                java.time.LocalDate candidateExpiry = java.time.LocalDate.of(year, monthFromText, dayFromText);
-                if (yearFromText == null && candidateExpiry.isBefore(today)) {
-                    candidateExpiry = candidateExpiry.withYear(year + 1);
-                }
-                expiry = candidateExpiry;
-            } catch (java.time.DateTimeException e) {
-                // Invalid date (e.g., 31 Feb), fall back to default logic
-                expiry = null;
-            }
-        } else if (monthFromText != null) {
-            // Only month provided, try to calculate expiry based on instrument
-            String sym = (symbolUpper == null ? "" : symbolUpper.toUpperCase(Locale.ROOT));
-            boolean isSensex = "SENSEX".equals(sym);
-            
-            int year = today.getYear();
-            if (isSensex) {
-                java.time.LocalDate cand = lastWeekdayOfMonth(year, monthFromText, java.time.DayOfWeek.THURSDAY);
-                if (!cand.isAfter(today) && (today.getMonthValue() == monthFromText)) {
-                    cand = lastWeekdayOfMonth(year + 1, monthFromText, java.time.DayOfWeek.THURSDAY);
-                } else if (today.getMonthValue() > monthFromText) {
-                    cand = lastWeekdayOfMonth(year + 1, monthFromText, java.time.DayOfWeek.THURSDAY);
-                }
-                expiry = cand;
-            } else {
-                // STOCK, NIFTY (monthly interpretation), BANKNIFTY → last Tuesday
-                java.time.LocalDate cand = lastWeekdayOfMonth(year, monthFromText, java.time.DayOfWeek.TUESDAY);
-                if (!cand.isAfter(today) && (today.getMonthValue() == monthFromText)) {
-                    cand = lastWeekdayOfMonth(year + 1, monthFromText, java.time.DayOfWeek.TUESDAY);
-                } else if (today.getMonthValue() > monthFromText) {
-                    cand = lastWeekdayOfMonth(year + 1, monthFromText, java.time.DayOfWeek.TUESDAY);
-                }
-                expiry = cand;
-            }
-        }
-
-        return expiry != null ? expiry.format(fmt) : null;
-    }
-
-    private static java.time.LocalDate lastWeekdayOfMonth(int year, int month, java.time.DayOfWeek dow) {
-        java.time.YearMonth ym = java.time.YearMonth.of(year, month);
-        java.time.LocalDate d = ym.atEndOfMonth();
-        while (d.getDayOfWeek() != dow) {
-            d = d.minusDays(1);
-        }
-        return d;
     }
 
     private Double tryParseDouble(String val) {
