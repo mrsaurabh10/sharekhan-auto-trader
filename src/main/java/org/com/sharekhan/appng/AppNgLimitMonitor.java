@@ -22,7 +22,12 @@ class AppNgLimitMonitor {
 
     @Scheduled(fixedDelayString = "${app.app-ng.limit-monitor-ms:1500}")
     void poll() {
-        var open = trades.findBySourceAndStatusIn(AppNgTrading.SOURCE, List.of(EXECUTED));
+        for (var instrument : AppInstrument.values()) poll(instrument.source);
+    }
+
+    private void poll(String source) {
+        var open = trades.findBySourceAndStatusIn(source, List.of(EXECUTED));
+        open.forEach(leg -> market.register(leg.getScripCode(), source));
         open.stream().map(TriggeredTradeSetupEntity::getScripCode).filter(Objects::nonNull).distinct().forEach(market::watch);
         open.stream().filter(leg -> leg.getAppNgLimitPrice() != null)
                 .map(TriggeredTradeSetupEntity::getSpotScripCode).filter(Objects::nonNull).distinct()

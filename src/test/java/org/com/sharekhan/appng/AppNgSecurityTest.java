@@ -65,6 +65,17 @@ class AppNgSecurityTest {
     @MockBean CryptoService crypto;
 
     @Test
+    void instrumentListAndOrdersRequireMatchingAdminSource() throws Exception {
+        mvc.perform(get("/api/trades/app-ng/instruments")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/trades/app-ng/instruments").with(user("reader").roles("USER")))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(TRIGGER).with(user("operator").roles("ADMIN")).with(csrf())
+                .contentType("application/json").content(BUY.replace("app_ng","app_sensex")))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(trading, messages);
+    }
+
+    @Test
     void onlyAdminCanUseThePilotAndMutationsNeedCsrf() throws Exception {
         mvc.perform(get("/api/trades/app-ng/screen/1")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/trades/app-ng/screen/1").with(user("follower").roles("USER")))

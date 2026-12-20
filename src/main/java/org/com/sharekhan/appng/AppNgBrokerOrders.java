@@ -50,11 +50,15 @@ class AppNgBrokerOrders {
 
     @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${app.app-ng.broker-dispatch-recovery-ms:3000}")
     void dispatchCommittedIntents() {
-        requests.findTop50BySourceAndStatusAndReasonOrderByIdAsc(SOURCE, ENTRY_SUBMITTING, QUEUED)
+        for (var instrument : AppInstrument.values()) dispatch(instrument.source);
+    }
+
+    private void dispatch(String source) {
+        requests.findTop50BySourceAndStatusAndReasonOrderByIdAsc(source, ENTRY_SUBMITTING, QUEUED)
                 .forEach(request -> entryCommitted(new Entry(request.getId())));
-        trades.findTop50BySourceAndStatusAndReasonOrderByIdAsc(SOURCE, EXIT_TRIGGERED, QUEUED)
+        trades.findTop50BySourceAndStatusAndReasonOrderByIdAsc(source, EXIT_TRIGGERED, QUEUED)
                 .forEach(trade -> exitCommitted(new Exit(trade.getId())));
-        trades.findTop50BySourceAndStatusAndReasonOrderByIdAsc(SOURCE, EXIT_ORDER_PLACED, CANCEL_QUEUED)
+        trades.findTop50BySourceAndStatusAndReasonOrderByIdAsc(source, EXIT_ORDER_PLACED, CANCEL_QUEUED)
                 .forEach(trade -> cancelCommitted(new Cancel(trade.getId(), trade.getExitOrderId())));
     }
 
@@ -72,10 +76,10 @@ class AppNgBrokerOrders {
             var account = credentials.findById(request.getBrokerCredentialsId()).orElse(null);
             if (account == null || !Objects.equals(account.getAppUserId(), request.getAppUserId())
                     || !routing.isEnabledForAutomatedTrading(account)
-                    || !sources.isSourceEnabledForUser(account.getAppUserId(), SOURCE)
-                    || !brokerPolicy.allows(account.getAppUserId(), SOURCE, account.getBrokerName())
+                    || !sources.isSourceEnabledForUser(account.getAppUserId(), request.getSource())
+                    || !brokerPolicy.allows(account.getAppUserId(), request.getSource(), account.getBrokerName())
                     || brokers.getService(account.getBrokerName()) == null
-                    || !brokers.getService(account.getBrokerName()).supportsMcxOptions()) {
+                    || !supports(brokers.getService(account.getBrokerName()), request.getSource())) {
                 requests.claimIfStatusEqualsWithOutcome(id, ENTRY_SUBMITTING.name(), REJECTED.name(),
                         "APP_NG_ACCOUNT_NO_LONGER_ELIGIBLE", "No broker order submitted.");
                 return;
@@ -86,6 +90,7 @@ class AppNgBrokerOrders {
                 return;
             }
             var now = LocalDateTime.now(MARKET_ZONE);
+            market.register(request.getScripCode(), request.getSource());
             var book = market.book(request.getScripCode());
             if (request.getCreatedAt().isBefore(now.minusSeconds(15)) || book.isEmpty()
                     || book.get().getBestAsk() > request.getEntryPrice()) {
@@ -95,7 +100,7 @@ class AppNgBrokerOrders {
             }
             var trade = TriggeredTradeSetupEntity.builder()
                     .triggerRequestId(id).appUserId(request.getAppUserId()).brokerCredentialsId(request.getBrokerCredentialsId())
-                    .source(SOURCE).symbol(request.getSymbol()).exchange(request.getExchange()).entryAction("BUY")
+                    .source(request.getSource()).symbol(request.getSymbol()).exchange(request.getExchange()).entryAction("BUY")
                     .scripCode(request.getScripCode()).spotScripCode(request.getSpotScripCode())
                     .instrumentType(request.getInstrumentType()).expiry(request.getExpiry())
                     .strikePrice(request.getStrikePrice()).optionType(request.getOptionType())
@@ -164,6 +169,7 @@ class AppNgBrokerOrders {
                 execution.squareOff(trade, trade.getAppNgLimitPrice(), BROKER_LIMIT_EXIT);
                 return;
             }
+            market.register(trade.getScripCode(), trade.getSource());
             var book = market.book(trade.getScripCode());
             boolean softwareLimit = LIMIT_EXIT.equals(trade.getExitReason());
             if (book.isEmpty() || (softwareLimit && book.get().getBestBid() < trade.getAppNgLimitPrice())) {

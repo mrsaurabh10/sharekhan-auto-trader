@@ -35,9 +35,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import static org.com.sharekhan.appng.AppNgMarket.EXCHANGE;
 import static org.com.sharekhan.appng.AppNgMarket.MARKET_ZONE;
-import static org.com.sharekhan.appng.AppNgMarket.SYMBOL;
 import static org.com.sharekhan.enums.TriggeredTradeStatus.EXECUTED;
 import static org.com.sharekhan.enums.TriggeredTradeStatus.ENTRY_SUBMITTING;
 import static org.com.sharekhan.enums.TriggeredTradeStatus.EXIT_TRIGGERED;
@@ -79,6 +77,7 @@ public class AppNgTrading {
                 && confirmedBrokerOrderId(leg.getExitOrderId()) && !cancelPending(leg);
     }
 
+    private java.time.Clock marketClock = java.time.Clock.system(MARKET_ZONE);
     private final AppNgMarket market;
     private final org.springframework.context.ApplicationEventPublisher events;
     private final ScriptMasterRepository scripts;
@@ -112,23 +111,41 @@ public class AppNgTrading {
             this(price, atm, tickets, accounts, positions, List.of(), List.of(), List.of(), List.of(), accounts, List.of());
         }
     }
-    public record Buy(UUID actionId, int futureId, int optionId, String side, int lots, boolean add, long revision) {}
+    public record Buy(UUID actionId, int futureId, int optionId, String side, int lots, boolean add, long revision,
+                      String displayedExpiry, Double displayedStrike) {
+        public Buy(UUID actionId, int futureId, int optionId, String side, int lots, boolean add, long revision) {
+            this(actionId, futureId, optionId, side, lots, add, revision, null, null);
+        }
+
+        // Keep signatures from earlier Android releases valid across a backend upgrade.
+        String signature() {
+            String value = "Buy[actionId=" + actionId + ", futureId=" + futureId + ", optionId=" + optionId
+                    + ", side=" + side + ", lots=" + lots + ", add=" + add + ", revision=" + revision + "]";
+            return AppInstrument.of(futureId).spot == 0 ? value : value + ":" + displayedExpiry + ":" + displayedStrike;
+        }
+    }
     record Close(UUID actionId, int futureId, int optionId, long revision, Double limit, UUID limitId) {}
     public record Result(String message) {}
 
     public static boolean owns(String source) {
-        return source != null && SOURCE.equalsIgnoreCase(source.trim());
+        return source != null && java.util.Arrays.stream(AppInstrument.values()).anyMatch(i -> i.source.equalsIgnoreCase(source.trim()));
     }
 
-    private List<BrokerCredentialsEntity> targets() {
+    public static boolean supports(org.com.sharekhan.service.broker.BrokerService broker, String source) {
+        if (broker == null || !owns(source)) return false;
+        return SOURCE.equalsIgnoreCase(source) ? broker.supportsMcxOptions()
+                : broker.getBroker() == Broker.SIMULATOR || broker.getBroker() == Broker.SHAREKHAN;
+    }
+
+    private List<BrokerCredentialsEntity> targets(String source) {
         TriggerRequest request = new TriggerRequest();
-        request.setSource(SOURCE);
+        request.setSource(source);
         return routing.resolveFanOutTargets(request).stream()
                 .filter(account -> {
                     var broker = brokers.getService(account.getBrokerName());
-                    return broker != null && broker.supportsMcxOptions();
+                    return supports(broker, source);
                 })
-                .filter(account -> sourceSubscriptions.isSourceEnabledForUser(account.getAppUserId(), SOURCE))
+                .filter(account -> sourceSubscriptions.isSourceEnabledForUser(account.getAppUserId(), source))
                 .toList();
     }
 
@@ -136,14 +153,20 @@ public class AppNgTrading {
             List.of(EXECUTED, EXIT_TRIGGERED, EXIT_ORDER_PLACED, EXIT_FAILED);
 
     Snapshot snapshot(int futureId) {
-        var chain = market.chain();
+        return snapshot(futureId, null);
+    }
+
+    Snapshot snapshot(int futureId, LocalDate selected) {
+        var instrument = AppInstrument.of(futureId);
+        var chain = instrument.spot == 0 ? market.chain() : market.indexChain(futureId, false);
         var future = market.future(chain, futureId);
         market.watchFuture(futureId);
         AppNgMarket.Price futuresPrice = market.price(futureId);
-        List<TriggeredTradeSetupEntity> open = trades.findBySourceAndStatusIn(SOURCE, VISIBLE);
+        List<TriggeredTradeSetupEntity> open = trades.findBySourceAndStatusIn(instrument.source, VISIBLE);
         open.stream().map(TriggeredTradeSetupEntity::getScripCode).distinct().forEach(market::watch);
-        var accounts = targets();
-        var pendingEntries = requests.findBySourceAndStatusIn(SOURCE, List.of(ENTRY_SUBMITTING)).stream()
+        var accounts = targets(instrument.source);
+        boolean session = instrument.spot == 0 || AppInstrument.indexSession(LocalDateTime.now(marketClock));
+        var pendingEntries = requests.findBySourceAndStatusIn(AppInstrument.of(futureId).source, List.of(ENTRY_SUBMITTING)).stream()
                 .filter(entry -> Objects.equals(entry.getSpotScripCode(), futureId)).toList();
         var accountIds = accounts.stream().map(BrokerCredentialsEntity::getId).collect(Collectors.toSet());
         var heldByCode = open.stream()
@@ -153,9 +176,10 @@ public class AppNgTrading {
             var held = entry.getValue();
             var option = market.option(chain, entry.getKey());
             return ticket(option, true, canAdd(held, accountIds)
-                    && NaturalGasContracts.expiry(option).isAfter(LocalDate.now(MARKET_ZONE)), revision(held));
+                    && (instrument.spot == 0 ? NaturalGasContracts.expiry(option).isAfter(LocalDate.now(marketClock))
+                    : !NaturalGasContracts.expiry(option).isBefore(LocalDate.now(marketClock))), revision(held));
         }).toList();
-        var atm = atmTickets(chain, future, futuresPrice, heldByCode, accountIds);
+        var atm = atmTickets(chain, future, futuresPrice, heldByCode, accountIds, selected);
         // Older Android versions still expect the quick button to add to the held contract.
         var tickets = List.of("CE", "PE").stream().map(side -> {
             var held = positionTickets.stream().filter(t -> t.side().equals(side)).toList();
@@ -165,17 +189,17 @@ public class AppNgTrading {
         var eligible = accounts.stream().map(Owner::of).collect(Collectors.toSet());
         var accountPositions = positionTickets.stream().flatMap(quote -> heldByCode.get(quote.optionId()).stream()
                 .collect(Collectors.groupingBy(Owner::of))
-                .entrySet().stream().map(entry -> scoped(quote, entry.getKey(), entry.getValue(), !hasPendingEntry(pendingEntries, quote.optionId(), Set.of(entry.getKey())), eligible))).toList();
+                .entrySet().stream().map(entry -> scoped(quote, entry.getKey(), entry.getValue(), session && !hasPendingEntry(pendingEntries, quote.optionId(), Set.of(entry.getKey())), eligible))).toList();
         var accountAtm = accounts.stream().flatMap(account -> atm.stream().map(quote -> scoped(quote, Owner.of(account),
                 heldByCode.getOrDefault(quote.optionId(), List.of()).stream()
                         .filter(leg -> Owner.of(account).equals(Owner.of(leg))).toList(),
-                futuresPrice.fresh(), eligible))).toList();
+                session && futuresPrice.fresh(), eligible))).toList();
         var subscriberAtm = atm.stream().map(quote -> {
             var held = heldByCode.getOrDefault(quote.optionId(), List.of());
             boolean workingExit = hasSubscriberExit(held, eligible);
             boolean submitting = hasPendingEntry(pendingEntries, quote.optionId(), eligible);
             return new Ticket(quote.optionId(), quote.strike(), quote.side(), quote.expiry(), quote.cmp(), false,
-                    futuresPrice.fresh() && !eligible.isEmpty() && !workingExit && !submitting && market.book(quote.optionId()).isPresent(), 0);
+                    session && futuresPrice.fresh() && !eligible.isEmpty() && !workingExit && !submitting && market.book(quote.optionId()).isPresent(), 0);
         }).toList();
         int simulatorCount = (int) accounts.stream().filter(AppNgTrading::simulator).count();
         return new Snapshot(futuresPrice, atm, tickets, simulatorCount, positionTickets,
@@ -184,7 +208,7 @@ public class AppNgTrading {
 
     private List<BrokerEntry> brokerEntries(int futureId) {
         var recent = requests.findTop10BySourceAndSpotScripCodeAndCreatedAtGreaterThanEqualOrderByIdDesc(
-                SOURCE, futureId, LocalDate.now(MARKET_ZONE).atStartOfDay());
+                AppInstrument.of(futureId).source, futureId, LocalDate.now(marketClock).atStartOfDay());
         if (recent.isEmpty()) return List.of();
         var labels = credentials.findAllById(recent.stream().map(TriggerTradeRequestEntity::getBrokerCredentialsId)
                         .filter(Objects::nonNull).distinct().toList()).stream()
@@ -197,7 +221,7 @@ public class AppNgTrading {
     private AccountTicket scoped(Ticket quote, Owner owner, List<TriggeredTradeSetupEntity> held,
                                  boolean current, Set<Owner> eligible) {
         boolean ready = current && eligible.contains(owner) && market.book(quote.optionId()).isPresent()
-                && NaturalGasContracts.expiry(quote.expiry()).isAfter(LocalDate.now(MARKET_ZONE))
+                && !NaturalGasContracts.expiry(quote.expiry()).isBefore(LocalDate.now(marketClock))
                 && held.stream().noneMatch(AppNgTrading::hasWorkingExit);
         var ticket = new Ticket(quote.optionId(), quote.strike(), quote.side(), quote.expiry(), quote.cmp(),
                 !held.isEmpty(), ready, held.isEmpty() ? 0 : revision(held));
@@ -214,13 +238,17 @@ public class AppNgTrading {
     }
 
     private List<Ticket> atmTickets(List<ScriptMasterEntity> chain, ScriptMasterEntity future, AppNgMarket.Price price,
-                                    Map<Integer, List<TriggeredTradeSetupEntity>> heldByCode, Set<Long> accountIds) {
+                                    Map<Integer, List<TriggeredTradeSetupEntity>> heldByCode, Set<Long> accountIds, LocalDate selected) {
         if (price == null) return List.of();
-        var expiry = AppNgMarket.optionExpiry(chain, future, LocalDate.now(MARKET_ZONE));
+        var index = AppInstrument.of(future.getScripCode()).spot != 0;
+        var expiry = index ? AppInstrument.expiries(chain, LocalDateTime.now(marketClock)).stream()
+                .filter(date -> selected == null || date.equals(selected)).findFirst()
+                : AppNgMarket.optionExpiry(chain, future, LocalDate.now(marketClock));
         if (expiry.isEmpty()) return List.of();
         try {
             return List.of("CE", "PE").stream().map(side -> {
-                var option = NaturalGasContracts.atm(chain, expiry.get(), side, price.amount());
+                var option = index ? AppInstrument.atm(chain, expiry.get(), side, price.amount())
+                        : NaturalGasContracts.atm(chain, expiry.get(), side, price.amount());
                 var held = heldByCode.getOrDefault(option.getScripCode(), List.of());
                 boolean add = !held.isEmpty();
                 boolean ready = price.fresh() && (add ? canAdd(held, accountIds) : !accountIds.isEmpty());
@@ -296,23 +324,33 @@ public class AppNgTrading {
         if (order.lots() < 1 || order.lots() > 3 || !("CE".equals(order.side()) || "PE".equals(order.side()))) {
             throw new ResponseStatusException(BAD_REQUEST, "Choose CE or PE and 1 to 3 lots");
         }
-        return mutate(order.actionId(), order.futureId(), order.toString() + (currentAtm ? ":ATM" : "")
+        return mutate(order.actionId(), order.futureId(), order.signature() + (currentAtm ? ":ATM" : "")
                 + (brokerAccountId == null ? "" : ":account:" + brokerAccountId)
                 + (allSubscribers ? ":subscribers" : "") + (liveRouting ? ":brokers" : ""), () -> {
-            var chain = market.chain();
+            var instrument = AppInstrument.of(order.futureId());
+            boolean index = instrument.spot != 0;
+            if (index && !AppInstrument.indexSession(LocalDateTime.now(marketClock)))
+                throw conflict("Index market is closed.");
+            var chain = index ? market.indexChain(order.futureId(), true) : market.chain();
             var future = market.future(chain, order.futureId());
             var option = market.option(chain, order.optionId());
-            var expiry = AppNgMarket.optionExpiry(chain, future, LocalDate.now(MARKET_ZONE));
+            if (index && (!Objects.equals(order.displayedExpiry(), option.getExpiry())
+                    || !Objects.equals(order.displayedStrike(), option.getStrikePrice())))
+                throw conflict("The displayed option has changed. Review the contract and try again.");
+            var expiry = index ? AppInstrument.expiries(chain, LocalDateTime.now(marketClock)).stream()
+                    .filter(date -> date.equals(NaturalGasContracts.expiry(option))).findFirst()
+                    : AppNgMarket.optionExpiry(chain, future, LocalDate.now(marketClock));
             if (!order.side().equals(option.getOptionType()) || expiry.filter(NaturalGasContracts.expiry(option)::equals).isEmpty())
                 throw conflict("Option expiry changed. Refresh and try again.");
 
             var accounts = buyAccounts(order, brokerAccountId, allSubscribers, liveRouting);
             if (currentAtm || !order.add()) {
                 AppNgMarket.Price futurePrice = market.price(order.futureId());
-                if (futurePrice == null || !futurePrice.fresh()) throw conflict("Waiting for a fresh futures quote.");
+                if (futurePrice == null || !futurePrice.fresh()) throw conflict("Waiting for a fresh underlying quote.");
                 int atmCode;
                 try {
-                    atmCode = NaturalGasContracts.atm(chain, expiry.orElseThrow(), order.side(), futurePrice.amount()).getScripCode();
+                    atmCode = (index ? AppInstrument.atm(chain, expiry.orElseThrow(), order.side(), futurePrice.amount())
+                            : NaturalGasContracts.atm(chain, expiry.orElseThrow(), order.side(), futurePrice.amount())).getScripCode();
                 } catch (IllegalArgumentException unavailable) {
                     throw conflict("ATM contract is unavailable.");
                 }
@@ -340,10 +378,10 @@ public class AppNgTrading {
     }
 
     private List<BrokerCredentialsEntity> buyAccounts(Buy order, Long brokerAccountId, boolean allSubscribers, boolean liveRouting) {
-        var available = targets().stream().filter(account -> liveRouting || simulator(account)).toList();
+        var available = targets(AppInstrument.of(order.futureId()).source).stream().filter(account -> liveRouting || simulator(account)).toList();
         var allHeld = visibleForFuture(order.futureId()).stream().filter(leg -> leg.getScripCode() == order.optionId()).toList();
         if (allSubscribers) {
-            if (available.isEmpty()) throw conflict("No eligible broker account subscribes to app_ng.");
+            if (available.isEmpty()) throw conflict("No eligible broker account subscribes to this instrument.");
             var eligible = available.stream().map(Owner::of).collect(Collectors.toSet());
             checkLiveEntries(order, eligible);
             if (hasSubscriberExit(allHeld, eligible))
@@ -353,7 +391,7 @@ public class AppNgTrading {
         if (brokerAccountId == null && available.size() > 1)
             throw conflict("Choose a Simulator account in the updated app.");
         var account = available.stream().filter(candidate -> brokerAccountId == null || brokerAccountId.equals(candidate.getId()))
-                .findFirst().orElseThrow(() -> conflict("No eligible broker account subscribes to app_ng."));
+                .findFirst().orElseThrow(() -> conflict("No eligible broker account subscribes to this instrument."));
         var buyer = Owner.of(account);
         checkLiveEntries(order, Set.of(buyer));
         if (brokerAccountId == null && allHeld.stream().anyMatch(leg -> !buyer.equals(Owner.of(leg))))
@@ -374,7 +412,8 @@ public class AppNgTrading {
     }
 
     private void checkLiveEntries(Buy order, Set<Owner> owners) {
-        var pending = requests.findBySourceAndStatusIn(SOURCE, List.of(ENTRY_SUBMITTING)).stream()
+        int futureId = order.futureId();
+        var pending = requests.findBySourceAndStatusIn(AppInstrument.of(futureId).source, List.of(ENTRY_SUBMITTING)).stream()
                 .filter(entry -> Objects.equals(entry.getSpotScripCode(), order.futureId())).toList();
         if (hasPendingEntry(pending, order.optionId(), owners))
             throw conflict("A broker entry for this option is still awaiting confirmation.");
@@ -382,9 +421,9 @@ public class AppNgTrading {
 
     private void queueLiveEntry(BrokerCredentialsEntity account, ScriptMasterEntity option, Buy order, double ask) {
         var request = TriggerTradeRequestEntity.builder()
-                .status(ENTRY_SUBMITTING).reason(AppNgBrokerOrders.QUEUED).createdAt(LocalDateTime.now(MARKET_ZONE))
+                .status(ENTRY_SUBMITTING).reason(AppNgBrokerOrders.QUEUED).createdAt(LocalDateTime.now(marketClock))
                 .appUserId(account.getAppUserId()).brokerCredentialsId(account.getId())
-                .source(SOURCE).symbol(SYMBOL).exchange(EXCHANGE).entryAction("BUY")
+                .source(AppInstrument.of(order.futureId()).source).symbol(option.getTradingSymbol()).exchange(option.getExchange()).entryAction("BUY")
                 .scripCode(option.getScripCode()).spotScripCode(order.futureId()).instrumentType(option.getInstrumentType())
                 .expiry(option.getExpiry()).strikePrice(option.getStrikePrice()).optionType(option.getOptionType())
                 .lots(order.lots()).quantity((long) option.getLotSize() * order.lots())
@@ -396,13 +435,13 @@ public class AppNgTrading {
     private void fillEntry(BrokerCredentialsEntity account, ScriptMasterEntity option, Buy order, double ask) {
         var leg = TriggeredTradeSetupEntity.builder()
                 .appUserId(account.getAppUserId()).brokerCredentialsId(account.getId())
-                .source(SOURCE).symbol(SYMBOL).exchange(EXCHANGE).entryAction("BUY")
+                .source(AppInstrument.of(order.futureId()).source).symbol(option.getTradingSymbol()).exchange(option.getExchange()).entryAction("BUY")
                 .scripCode(option.getScripCode()).spotScripCode(order.futureId()).instrumentType(option.getInstrumentType())
                 .expiry(option.getExpiry()).strikePrice(option.getStrikePrice()).optionType(option.getOptionType())
                 .lots(order.lots()).originalLots(order.lots()).quantity((long) option.getLotSize() * order.lots())
                 .entryPrice(ask).intraday(false).tslEnabled(false).useSpotForEntry(false)
                 .build();
-        var filled = execution.execute(leg, ask, LocalDateTime.now(MARKET_ZONE));
+        var filled = execution.execute(leg, ask, LocalDateTime.now(marketClock));
         if (filled == null || filled.getStatus() != EXECUTED || !AppNgMarket.positive(filled.getActualEntryPrice()))
             throw conflict("Simulator did not fill the buy.");
     }
@@ -420,7 +459,8 @@ public class AppNgTrading {
     @Transactional
     public Result squareOff(long tradeId, UUID actionId, Double limit, UUID limitId, boolean cancelLimit,
                             Long brokerAccountId, boolean liveRouting) {
-        var trade = trades.findById(tradeId).filter(leg -> SOURCE.equals(leg.getSource()))
+        var trade = trades.findById(tradeId).filter(leg -> owns(leg.getSource()) && leg.getSpotScripCode() != null
+                && AppInstrument.of(leg.getSpotScripCode()).source.equals(leg.getSource()))
                 .orElseThrow(() -> conflict("This trade does not belong to app_ng."));
         var order = new Close(actionId, trade.getSpotScripCode(), trade.getScripCode(), tradeId, limit, limitId);
         var owner = Owner.of(trade);
@@ -437,12 +477,16 @@ public class AppNgTrading {
 
     private Result close(Close order, Owner owner, Long requestedAccount) {
         return mutate(order.actionId(), order.futureId(), order.toString() + accountSuffix(requestedAccount), () -> {
+            if (AppInstrument.of(order.futureId()).spot != 0 && !AppInstrument.indexSession(LocalDateTime.now(marketClock)))
+                throw conflict("Index market is closed.");
             var legs = requirePosition(order, owner, requestedAccount == null, false);
             if (legs.stream().anyMatch(leg -> leg.getAppNgLimitPrice() != null))
                 throw conflict("Cancel the working limit before placing another exit.");
             if (order.limit() != null) {
-                var option = market.option(market.chain(), order.optionId());
-                validateLimit(order.limit(), option.getTickSize());
+                var option = market.option(AppInstrument.of(order.futureId()).spot == 0 ? market.chain()
+                        : market.indexChain(order.futureId(), true), order.optionId());
+                validateLimit(order.limit(), "BF".equals(option.getExchange()) && option.getTickSize() == null
+                        ? Double.valueOf(0.05) : option.getTickSize());
                 var account = originalAccount(legs.getFirst());
                 boolean sharekhan = Broker.SHAREKHAN.getDisplayName().equalsIgnoreCase(account.getBrokerName());
                 for (var leg : legs) {
@@ -531,7 +575,7 @@ public class AppNgTrading {
         leg.setStatus(EXIT_TRIGGERED);
         leg.setExitReason(reason);
         leg.setReason(AppNgBrokerOrders.QUEUED);
-        leg.setExitClaimedAt(LocalDateTime.now(MARKET_ZONE));
+        leg.setExitClaimedAt(LocalDateTime.now(marketClock));
         trades.saveAndFlush(leg);
         events.publishEvent(new AppNgBrokerOrders.Exit(leg.getId()));
     }
@@ -595,12 +639,12 @@ public class AppNgTrading {
     }
 
     private List<TriggeredTradeSetupEntity> visibleForFuture(int futureId) {
-        return trades.findBySourceAndStatusIn(SOURCE, VISIBLE).stream()
+        return trades.findBySourceAndStatusIn(AppInstrument.of(futureId).source, VISIBLE).stream()
                 .filter(leg -> Objects.equals(leg.getSpotScripCode(), futureId)).toList();
     }
 
     private List<TriggeredTradeSetupEntity> openForFuture(int futureId) {
-        return trades.findBySourceAndStatusIn(SOURCE, List.of(EXECUTED)).stream()
+        return trades.findBySourceAndStatusIn(AppInstrument.of(futureId).source, List.of(EXECUTED)).stream()
                 .filter(leg -> Objects.equals(leg.getSpotScripCode(), futureId)).toList();
     }
 

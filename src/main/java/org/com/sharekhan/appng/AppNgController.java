@@ -21,6 +21,11 @@ public class AppNgController {
         return ResponseEntity.status(error.getStatusCode()).body(Map.of("message", error.getReason()));
     }
 
+    @GetMapping("/instruments")
+    List<AppNgMarket.Instrument> instruments() {
+        return market.instruments();
+    }
+
     @GetMapping("/screen/{futureId}")
     AppNgTrading.Snapshot screen(@PathVariable int futureId) {
         return trading.snapshot(futureId);

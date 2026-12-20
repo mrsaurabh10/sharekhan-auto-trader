@@ -50,10 +50,11 @@ public class RunningTradePnlService {
         if(trade==null || trade.getId()==null || trade.getStatus()==null || !OPEN.contains(trade.getStatus())
             || trade.getQuantity()==null || trade.getQuantity()<=0 || !positive(trade.getActualEntryPrice())) return Optional.empty();
         if (AppNgTrading.owns(trade.getSource())) {
-            if (trade.getScripCode() == null || !"MX".equalsIgnoreCase(trade.getExchange())
+            if (trade.getScripCode() == null || !org.com.sharekhan.appng.AppInstrument.matches(trade.getSource(), trade.getExchange())
                     || !("CE".equals(trade.getOptionType()) || "PE".equals(trade.getOptionType()))) {
                 return Optional.empty();
             }
+            appNgMarket.register(trade.getScripCode(), trade.getSource());
             return appNgMarket.exactLtp(trade.getScripCode())
                     .filter(quote -> !quote.getLastLtpAt().isAfter(clock.instant()))
                     .map(quote -> mark(trade, BigDecimal.valueOf(quote.getLastTradedPrice()),

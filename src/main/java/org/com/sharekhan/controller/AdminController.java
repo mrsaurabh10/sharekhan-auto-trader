@@ -163,8 +163,11 @@ public class AdminController {
                 return ResponseEntity.badRequest().body(Map.of("message", "The app_ng order is missing its exact contract or action ID."));
             }
             try {
+                if (!org.com.sharekhan.appng.AppInstrument.of(request.getSpotScripCode()).source.equalsIgnoreCase(request.getSource()))
+                    return ResponseEntity.badRequest().body(Map.of("message", "Source does not match the selected instrument."));
                 var order = new AppNgTrading.Buy(actionId, request.getSpotScripCode(),
-                        optionId, request.getOptionType(), request.getQuantity(), revision > 0, revision);
+                        optionId, request.getOptionType(), request.getQuantity(), revision > 0, revision,
+                        request.getExpiry(), request.getStrikePrice());
                 if (allSubscribers) {
                     if (!currentAtm || brokerAccountId != null)
                         return ResponseEntity.badRequest().body(Map.of("message", "Subscriber buys require an ATM ticket without an account override."));

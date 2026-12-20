@@ -22,7 +22,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
 
     @Query("""
             select t from TriggeredTradeSetupEntity t
-            where t.source = 'app_ng' and t.appNgLimitId = :limitId and t.appUserId = :userId
+            where t.source in ('app_ng','app_nifty','app_banknifty','app_sensex') and t.appNgLimitId = :limitId and t.appUserId = :userId
               and t.brokerCredentialsId = :accountId and t.scripCode = :contract and t.exitReason = 'APP_NG_SHAREKHAN_LIMIT_MEMBER'
             order by t.id
             """)
@@ -32,7 +32,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @Query("""
             select t from TriggeredTradeSetupEntity t
-            where t.source = 'app_ng' and t.appNgLimitId = :limitId and t.appUserId = :userId
+            where t.source in ('app_ng','app_nifty','app_banknifty','app_sensex') and t.appNgLimitId = :limitId and t.appUserId = :userId
               and t.brokerCredentialsId = :accountId and t.scripCode = :contract
               and (t.id = :anchorId or t.exitReason = 'APP_NG_SHAREKHAN_LIMIT_MEMBER')
             order by t.id
@@ -304,7 +304,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                       AND t.status IN (:statuses)
                       AND (:filterExit = false OR (t.exited_at >= :exitStart AND t.exited_at < :exitEnd))
                       AND (
-                            (:scope = 'app-ng-subscribers' AND LOWER(TRIM(t.source)) = 'app_ng')
+                            (:scope = 'app-ng-subscribers' AND LOWER(TRIM(t.source)) in ('app_ng','app_nifty','app_banknifty','app_sensex'))
                          OR (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
                          OR (:scope = 'user' AND t.app_user_id = :appUserId)
                          OR (:scope = 'all' AND (t.app_user_id = :appUserId OR LOWER(b.broker_name) = LOWER(:simulatorBrokerName)))
@@ -322,7 +322,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
                       AND t.status IN (:statuses)
                       AND (:filterExit = false OR (t.exited_at >= :exitStart AND t.exited_at < :exitEnd))
                       AND (
-                            (:scope = 'app-ng-subscribers' AND LOWER(TRIM(t.source)) = 'app_ng')
+                            (:scope = 'app-ng-subscribers' AND LOWER(TRIM(t.source)) in ('app_ng','app_nifty','app_banknifty','app_sensex'))
                          OR (:scope = 'simulator' AND LOWER(b.broker_name) = LOWER(:simulatorBrokerName))
                          OR (:scope = 'user' AND t.app_user_id = :appUserId)
                          OR (:scope = 'all' AND (t.app_user_id = :appUserId OR LOWER(b.broker_name) = LOWER(:simulatorBrokerName)))
@@ -432,7 +432,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
     @Transactional
     @Query(value = """
             UPDATE triggered_trade_setups SET reason = :next
-            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_TRIGGERED' AND reason = :expected
+            WHERE id = :id AND source in ('app_ng','app_nifty','app_banknifty','app_sensex') AND status = 'EXIT_TRIGGERED' AND reason = :expected
               AND exit_order_id IS NULL
             """, nativeQuery = true)
     int claimAppNgExit(@Param("id") long id, @Param("expected") String expected, @Param("next") String next);
@@ -441,7 +441,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
     @Transactional
     @Query(value = """
             UPDATE triggered_trade_setups SET reason = 'APP_NG_LIMIT_CANCEL_QUEUED'
-            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_ORDER_PLACED'
+            WHERE id = :id AND source in ('app_ng','app_nifty','app_banknifty','app_sensex') AND status = 'EXIT_ORDER_PLACED'
               AND exit_reason = 'APP_NG_SHAREKHAN_LIMIT' AND exit_order_id = :orderId AND app_ng_limit_id = :limitId
               AND (reason IS NULL OR reason NOT IN ('APP_NG_LIMIT_CANCEL_QUEUED', 'APP_NG_LIMIT_CANCEL_SUBMITTED'))
             """, nativeQuery = true)
@@ -451,7 +451,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
     @Transactional
     @Query(value = """
             UPDATE triggered_trade_setups SET reason = :next
-            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_ORDER_PLACED'
+            WHERE id = :id AND source in ('app_ng','app_nifty','app_banknifty','app_sensex') AND status = 'EXIT_ORDER_PLACED'
               AND exit_reason = 'APP_NG_SHAREKHAN_LIMIT' AND exit_order_id = :orderId AND reason = :expected
             """, nativeQuery = true)
     int updateAppNgLimitCancel(@Param("id") long id, @Param("orderId") String orderId,
@@ -463,7 +463,7 @@ public interface TriggeredTradeSetupRepository extends JpaRepository<TriggeredTr
             UPDATE triggered_trade_setups SET status = 'EXECUTED', reason = NULL, exit_reason = NULL,
               exit_order_id = NULL, exit_order_placed_at = NULL, exit_claimed_at = NULL,
               app_ng_limit_price = NULL, app_ng_limit_id = NULL
-            WHERE id = :id AND source = 'app_ng' AND status = 'EXIT_ORDER_PLACED'
+            WHERE id = :id AND source in ('app_ng','app_nifty','app_banknifty','app_sensex') AND status = 'EXIT_ORDER_PLACED'
               AND exit_reason = 'APP_NG_SHAREKHAN_LIMIT' AND exit_order_id = :orderId
             """, nativeQuery = true)
     int releaseInactiveAppNgLimit(@Param("id") long id, @Param("orderId") String orderId);

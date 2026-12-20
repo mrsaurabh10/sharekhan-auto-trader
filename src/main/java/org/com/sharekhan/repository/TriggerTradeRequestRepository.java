@@ -321,7 +321,7 @@ public interface TriggerTradeRequestRepository extends JpaRepository<TriggerTrad
     @Transactional
     @Query(value = """
             UPDATE trigger_trade_requests SET reason = :next
-            WHERE id = :id AND source = 'app_ng' AND status = 'ENTRY_SUBMITTING' AND reason = :expected
+            WHERE id = :id AND source in ('app_ng','app_nifty','app_banknifty','app_sensex') AND status = 'ENTRY_SUBMITTING' AND reason = :expected
             """, nativeQuery = true)
     int claimAppNgSubmission(@Param("id") long id, @Param("expected") String expected, @Param("next") String next);
 

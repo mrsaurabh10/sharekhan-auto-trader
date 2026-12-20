@@ -332,8 +332,7 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
                 || !java.util.Objects.equals(orderId, trade.getExitOrderId())
                 || trade.getBrokerCredentialsId() == null
                 || !trade.getBrokerCredentialsId().equals(context.getBrokerCredentialsId())
-                || !"MX".equalsIgnoreCase(trade.getExchange())
-                || !org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(java.time.LocalDateTime.now(orderClock)))
+                || !org.com.sharekhan.appng.AppInstrument.open(trade, java.time.LocalDateTime.now(orderClock)))
             return false;
         String token = orderToken(trade, context);
         if (!StringUtils.hasText(token) || !StringUtils.hasText(context.getApiKey()) || context.getCustomerId() == null)
@@ -537,9 +536,8 @@ public class SharekhanBrokerService implements ModifiableEntryBrokerService, Tri
         boolean covered = org.com.sharekhan.coveredcall.CoveredCallRules.owns(trade.getSource());
         boolean appNg = org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource());
         var now = java.time.LocalDateTime.now(orderClock);
-        if (appNg && (!"MX".equalsIgnoreCase(trade.getExchange())
-                || !org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(now)))
-            return rejected("app_ng orders require an open MCX session", price);
+        if (appNg && (!org.com.sharekhan.appng.AppInstrument.open(trade, now)))
+            return rejected("App orders require an open exchange session", price);
         if (TradeSide.isShort(trade) && !covered && (!Boolean.TRUE.equals(trade.getIntraday()) || !java.util.Set.of("NC", "BC").contains(trade.getExchange())))
             return rejected("Cash shorts must be intraday", price);
         if (!exitOrder && org.com.sharekhan.strategy.mcx.NaturalGasSession.owns(trade.getSource())

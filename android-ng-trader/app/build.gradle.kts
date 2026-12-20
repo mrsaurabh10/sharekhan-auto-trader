@@ -10,8 +10,8 @@ android {
         applicationId = "org.com.sharekhan.ng"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.2.8"
+        versionCode = 11
+        versionName = "0.3.0"
         buildConfigField("String", "SERVER_URL", "\"https://esophagus-steam-iodize.ngrok-free.dev\"")
     }
 
@@ -22,6 +22,7 @@ android {
     buildTypes {
         debug {
             providers.gradleProperty("appNgDebugServerUrl").orNull?.let { url ->
+                applicationIdSuffix = ".preview"
                 require(url.matches(Regex("http://10\\.0\\.2\\.2:[0-9]+"))) {
                     "The debug override must use the Android emulator loopback address."
                 }

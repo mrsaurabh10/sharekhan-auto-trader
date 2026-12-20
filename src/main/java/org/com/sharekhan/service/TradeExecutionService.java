@@ -3234,11 +3234,11 @@ public class TradeExecutionService {
             return brokerService.placeOrder(trigger,ctx,price);
         }
         if (org.com.sharekhan.appng.AppNgTrading.owns(trigger.getSource())) {
-            if (!brokerService.supportsMcxOptions() || trigger.getBrokerCredentialsId() == null
+            if (!AppNgTrading.supports(brokerService, trigger.getSource()) || trigger.getBrokerCredentialsId() == null
                     || !trigger.getBrokerCredentialsId().equals(ctx.getBrokerCredentialsId())
                     || (!(brokerService instanceof org.com.sharekhan.service.broker.SimulatorBrokerService)
                     && trigger.getTriggerRequestId() == null)) {
-                throw new InvalidTradeRequestException("app_ng requires the selected MCX broker credential");
+                throw new InvalidTradeRequestException("App order requires the selected broker credential");
             }
             return brokerService.placeOrder(trigger, ctx, ltp);
         }
@@ -5041,9 +5041,9 @@ public class TradeExecutionService {
             throw new IllegalStateException("No broker service found for: " + exitCtx.getBrokerName());
         }
         if (org.com.sharekhan.appng.AppNgTrading.owns(persisted.getSource())
-                && (!brokerService.supportsMcxOptions() || persisted.getBrokerCredentialsId() == null
+                && (!AppNgTrading.supports(brokerService, persisted.getSource()) || persisted.getBrokerCredentialsId() == null
                 || !Objects.equals(persisted.getBrokerCredentialsId(), exitCtx.getBrokerCredentialsId()))) {
-            throw new IllegalStateException("app_ng requires the original MCX broker credential");
+            throw new IllegalStateException("App exit requires the original broker credential");
         }
         // Keep subsequent polling pinned to the broker that accepted this exit.
         persisted.setBrokerCredentialsId(exitCtx.getBrokerCredentialsId());

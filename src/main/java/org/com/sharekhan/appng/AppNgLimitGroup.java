@@ -118,7 +118,10 @@ public class AppNgLimitGroup {
     }
 
     private static boolean holdsForOrder(TriggeredTradeSetupEntity member, TriggeredTradeSetupEntity anchor) {
-        return member.getId() < anchor.getId() && member.getStatus() == EXIT_TRIGGERED && member.getExitOrderId() == null
+        return Objects.equals(member.getSource(), anchor.getSource())
+                && Objects.equals(member.getExchange(), anchor.getExchange())
+                && Objects.equals(member.getSpotScripCode(), anchor.getSpotScripCode())
+                && member.getId() < anchor.getId() && member.getStatus() == EXIT_TRIGGERED && member.getExitOrderId() == null
                 && member.getQuantity() != null && member.getQuantity() > 0 && member.getLots() != null && member.getLots() > 0
                 && Objects.equals(member.getAppNgLimitPrice(), anchor.getAppNgLimitPrice());
     }

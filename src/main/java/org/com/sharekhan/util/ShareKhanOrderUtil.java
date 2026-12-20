@@ -75,8 +75,8 @@ public class ShareKhanOrderUtil {
 
     public static boolean isAfterHours(TriggeredTradeSetupEntity trade, LocalDateTime now) {
         if (trade != null && org.com.sharekhan.appng.AppNgTrading.owns(trade.getSource())) {
-            if (!"MX".equalsIgnoreCase(trade.getExchange()) || !org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(now))
-                throw new IllegalStateException("app_ng orders require an open MCX session");
+            if (!org.com.sharekhan.appng.AppInstrument.open(trade, now))
+                throw new IllegalStateException("App orders require an open exchange session");
             return false;
         }
         if (trade != null && org.com.sharekhan.strategy.mcx.NaturalGasSession.owns(trade.getSource())) {

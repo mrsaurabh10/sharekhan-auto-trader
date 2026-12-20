@@ -62,6 +62,11 @@ public final class MainActivity extends Activity {
     private boolean historySynced;
     private JSONArray closedRows = new JSONArray();
     private JSONArray contracts = new JSONArray();
+    private String catalogSession;
+    private final Runnable rollover = this::checkCatalog;
+    private JSONObject instrument;
+    private JSONObject selected;
+    private final java.util.Map<Integer,TextView> quotes = new java.util.HashMap<>();
     private int futureId;
     private int minutes = 5;
     private int generation;
@@ -118,12 +123,14 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         foreground = true;
-        connectStream();
+        if (api != null && !sessionKey().equals(catalogSession)) checkCatalog();
+        else connectStream();
     }
 
     @Override
     protected void onStop() {
         foreground = false;
+        handler.removeCallbacks(rollover);
         stopStream();
         super.onStop();
     }
@@ -143,7 +150,7 @@ public final class MainActivity extends Activity {
 
     private void restoreSignIn(String token) {
         resetLayout();
-        header("Natural Gas Trader", "MCX  ·  APP NG");
+        header("Trading dashboard", "NSE  ·  BSE  ·  MCX");
         var box = section();
         var status = text("Restoring your sign-in…", 15, MUTED);
         box.addView(status);
@@ -160,6 +167,7 @@ public final class MainActivity extends Activity {
                     if (isDestroyed()) return;
                     api = client;
                     contracts = available;
+                    catalogSession = sessionKey();
                     showPicker();
                 });
             } catch (Exception failure) {
@@ -178,7 +186,7 @@ public final class MainActivity extends Activity {
 
     private void showLogin(String warning) {
         resetLayout();
-        header("Natural Gas Trader", "MCX  ·  APP NG");
+        header("Trading dashboard", "NSE  ·  BSE  ·  MCX");
         var body = section();
         var intro = text("Sign in to trade", 18, INK);
         bold(intro);
@@ -212,6 +220,7 @@ public final class MainActivity extends Activity {
                         historyAccount = user;
                         api = client;
                         contracts = available;
+                    catalogSession = sessionKey();
                         showPicker();
                         if (!remembered) android.widget.Toast.makeText(this,
                                 "Signed in for this session. Secure sign-in could not be saved.",
@@ -227,27 +236,98 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private static String sessionKey() {
+        var now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
+        return now.toLocalDate() + (now.toLocalTime().isBefore(java.time.LocalTime.of(15,30)) ? "-day" : "-evening");
+    }
+
+    private void scheduleCatalog() {
+        handler.removeCallbacks(rollover);
+        var now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var cutoff = now.withHour(15).withMinute(30).withSecond(0).withNano(0);
+        if (!now.isBefore(cutoff)) cutoff = now.plusDays(1).toLocalDate().atStartOfDay(now.getZone());
+        handler.postDelayed(rollover,java.time.Duration.between(now,cutoff).toMillis()+1000);
+    }
+
+    private void checkCatalog() {
+        if (!foreground || api == null) return;
+        if (pending != null || submitting) {
+            handler.postDelayed(rollover,30000);
+            if (socket == null) connectStream();
+            return;
+        }
+        if (sessionKey().equals(catalogSession)) { scheduleCatalog(); return; }
+        var client = api;
+        var symbol = instrument == null ? "" : instrument.optString("symbol");
+        int request = ++generation;
+        stopStream();
+        snapshot = null;
+        render();
+        orders.execute(() -> {
+            try {
+                var updated = client.contracts();
+                runOnUiThread(() -> {
+                    if (isDestroyed() || request != generation || api != client) return;
+                    contracts = updated;
+                    catalogSession = sessionKey();
+                    for(int i=0;i<contracts.length();i++) {
+                        var item = contracts.optJSONObject(i);
+                        if (!symbol.equals(item.optString("symbol"))) continue;
+                        var first = array(item,"contracts").optJSONObject(0);
+                        if(first != null) {
+                            instrument = item;
+                            choose(first);
+                            return;
+                        }
+                    }
+                    showPicker();
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || request != generation || api != client) return;
+                    if (failure instanceof TradingApi.ApiError e && e.code==401) disconnect(error(e));
+                    else handler.postDelayed(rollover,15000);
+                });
+            }
+        });
+    }
+
     private void showPicker() {
         generation++;
         stopStream();
         futureId = 0;
         snapshot = null;
         resetLayout();
-        header("Natural Gas Trader", "MCX  ·  APP NG");
-        var box = section();
-        var title = text("Select futures contract", 18, INK);
-        bold(title);
-        box.addView(title);
+        header("Trading dashboard", "NSE  ·  BSE  ·  MCX");
+        instrument = null;
+        selected = null;
+        quotes.clear();
+        content.addView(text("Choose an instrument  ·  Change vs previous close", 13, MUTED), spaced(-1, 8));
         for (int i = 0; i < contracts.length(); i++) {
-            var contract = contracts.optJSONObject(i);
-            if (contract == null) continue;
-            var choice = button("Natural Gas Futures  ·  " + contract.optString("expiry"), false);
-            box.addView(choice, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 8));
-            choice.setOnClickListener(view -> choose(contract));
+            var item = contracts.optJSONObject(i);
+            var dates = array(item,"contracts");
+            var first = dates.optJSONObject(0);
+            var card = section();
+            var line = row();
+            var name = text(title(item), 18, INK);
+            bold(name);
+            line.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            line.addView(text("›",24,BLUE));
+            card.addView(line);
+            var quote = text(first == null ? "No listed expiry" : "Connecting…",16,MUTED);
+            bold(quote);
+            card.addView(quote,spaced(-1,4));
+            card.addView(text(item.optString("source") + (first == null ? "" : "  ·  " +
+                    (gas(item) ? "Future " : "Nearest ") + first.optString("expiry")),12,MUTED),spaced(-1,5));
+            if (first != null) {
+                if (api.legacy) quote.setText(R.string.open_chart);
+                quotes.put(first.optInt("id"), quote);
+                card.setOnClickListener(v -> { instrument = item; choose(first); });
+            }
         }
-        if (contracts.length() == 0) {
-            box.addView(text("No Natural Gas futures are available in the server contract master.", 14, MUTED));
-        }
+        if (api.legacy) content.addView(text("Server update required for index trading and dashboard quotes.",14,MUTED));
+        else connectStream();
+        var box = content;
         var signOut = button("Sign out", false);
         box.addView(signOut, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 12));
         signOut.setOnClickListener(view -> {
@@ -265,6 +345,110 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private static boolean gas(JSONObject item) {
+        return "NATURALGAS".equals(item.optString("symbol"));
+    }
+
+    private static String title(JSONObject item) {
+        return switch(item.optString("symbol")) {
+            case "NIFTY" -> "NIFTY 50 Spot";
+            case "BANKNIFTY" -> "BANK NIFTY Spot";
+            case "SENSEX" -> "SENSEX Spot";
+            default -> "Natural Gas Futures";
+        };
+    }
+
+    private void dashboardQuotes(JSONArray prices) {
+        for (int i=0; i<prices.length(); i++) {
+            var row = prices.optJSONObject(i);
+            var label = quotes.get(row.optInt("id"));
+            if (label == null) continue;
+            Double price = number(row,"price"), prior = number(row,"previousClose");
+            boolean live = row.optBoolean("fresh");
+            String change = prior == null || prior <= 0 || price == null ? "  ·  —"
+                    : String.format(Locale.US,"  %+.2f (%+.2f%%)", price-prior, (price-prior)*100/prior);
+            label.setText(price == null ? "Waiting for quote" : String.format(Locale.US,"%,.2f", price)
+                    + change + (live ? "" : " · stale"));
+            label.setTextColor(!live || price == null || prior == null || price.equals(prior) ? MUTED : price > prior ? GREEN : RED);
+        }
+    }
+
+    @Override public void onBackPressed() {
+        if (futureId == 0) super.onBackPressed();
+        else if (canNavigate()) showPicker();
+    }
+
+    private boolean canNavigate() {
+        if (!submitting && pending == null) return true;
+        android.widget.Toast.makeText(this,"Resolve the pending order before switching.",android.widget.Toast.LENGTH_SHORT).show();
+        return false;
+    }
+
+    private String dateKey() { return "expiry." + historyAccount + "." + instrument.optString("source"); }
+
+    private void editDates() {
+        var dates = array(instrument,"contracts");
+        String[] labels = new String[dates.length()];
+        boolean[] checked = new boolean[dates.length()];
+        var saved = getPreferences(MODE_PRIVATE).getStringSet(dateKey(),null);
+        int count = 0;
+        for(int i=0;i<dates.length();i++) {
+            labels[i] = dates.optJSONObject(i).optString("expiry");
+            checked[i] = saved == null ? i<4 : saved.contains(labels[i]);
+            if (checked[i]) count++;
+        }
+        if(count == 0) for(int i=0;i<Math.min(4,dates.length());i++) checked[i]=true;
+        var dialog = new AlertDialog.Builder(this).setTitle("Choose 1–4 " + (gas(instrument)?"futures":"expiries"))
+                .setMultiChoiceItems(labels,checked,(d,index,enabled)->{
+                    int total = 0;
+                    for(boolean on:checked) if(on) total++;
+                    if(total>4 || total==0) {
+                        checked[index]=!enabled;
+                        ((AlertDialog)d).getListView().setItemChecked(index,!enabled);
+                        android.widget.Toast.makeText(this,"Choose one to four dates",android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                }).setPositiveButton("Save",(d,w)->{
+                    if(!canNavigate()) return;
+                    var pins = new java.util.LinkedHashSet<String>();
+                    JSONObject first = null;
+                    for(int i=0;i<labels.length;i++) if(checked[i]) {
+                        pins.add(labels[i]);
+                        if(first==null) first=dates.optJSONObject(i);
+                    }
+                    if(first==null || pins.size()>4) return;
+                    getPreferences(MODE_PRIVATE).edit().putStringSet(dateKey(),pins).apply();
+                    choose(pins.contains(selected.optString("expiry")) ? selected : first);
+                }).setNegativeButton("Cancel",null).create();
+        dialog.show();
+    }
+
+    private void shortcuts(LinearLayout container) {
+        var dates = array(instrument,"contracts");
+        var pins = getPreferences(MODE_PRIVATE).getStringSet(dateKey(),null);
+        var choices = row();
+        container.addView(choices);
+        var pinned = new java.util.ArrayList<JSONObject>();
+        for(int i=0;i<dates.length();i++) {
+            var date = dates.optJSONObject(i);
+            if(pins == null || pins.contains(date.optString("expiry"))) pinned.add(date);
+        }
+        if(pinned.isEmpty()) for(int i=0;i<dates.length();i++) pinned.add(dates.optJSONObject(i));
+        if(!pinned.contains(selected)) {
+            var active = text("Selected " + selected.optString("expiry"),12,BLUE);
+            container.addView(active);
+        }
+        for(int i=0;i<Math.min(4,pinned.size());i++) {
+            var date = pinned.get(i);
+            String value = date.optString("expiry");
+            String label = java.time.LocalDate.parse(value,java.time.format.DateTimeFormatter.ofPattern("dd/MM/uuuu"))
+                    .format(java.time.format.DateTimeFormatter.ofPattern("dd MMM",Locale.ENGLISH));
+            var chip = button(label,date==selected);
+            chip.setContentDescription(value);
+            chip.setOnClickListener(v->{ if(date!=selected && canNavigate()) choose(date); });
+            choices.addView(chip,new LinearLayout.LayoutParams(0,-2,1));
+        }
+    }
+
     private void choose(JSONObject contract) {
         generation++;
         stopStream();
@@ -273,11 +457,21 @@ public final class MainActivity extends Activity {
         fills = new JSONArray();
         message = "";
         resetLayout();
-        header("Natural Gas Futures", "MCX  ·  APP NG");
-        var contractButton = button("Futures expiry " + contract.optString("expiry") + "  ▾", false);
-        content.addView(contractButton, spaced(ViewGroup.LayoutParams.MATCH_PARENT, 0));
-        contractButton.setOnClickListener(view -> showPicker());
-
+        selected = contract;
+        var navigation = row();
+        content.addView(navigation);
+        var back = button("‹  " + title(instrument),false);
+        navigation.addView(back,new LinearLayout.LayoutParams(0,-2,1));
+        back.setOnClickListener(v->{if(canNavigate()) showPicker();});
+        var toggle = button("",false);
+        navigation.addView(toggle);
+        var settings = column();
+        content.addView(settings);
+        var edit = button((gas(instrument)?"Futures expiry":"Option expiry") + "   ·   Edit dates",false);
+        edit.setOnClickListener(v->editDates());
+        settings.addView(edit);
+        shortcuts(settings);
+        int ticketIndex = content.getChildCount();
         var quote = section();
         var quoteHeader = row();
         quote.addView(quoteHeader);
@@ -285,7 +479,7 @@ public final class MainActivity extends Activity {
         quoteHeader.addView(priceBox, new LinearLayout.LayoutParams(0, -2, 1));
         futurePrice = text("—", 29, INK);
         bold(futurePrice);
-        priceStatus = text("Waiting for futures quote", 12, MUTED);
+        priceStatus = text("Waiting for underlying quote", 12, MUTED);
         priceBox.addView(futurePrice);
         priceBox.addView(priceStatus);
         fiveMinutes = button("5m", minutes == 5);
@@ -308,11 +502,13 @@ public final class MainActivity extends Activity {
         chartLegend.addView(ema20Legend, ema20Params);
 
         var ticket = section();
+        content.removeView(ticket);
+        content.addView(ticket,ticketIndex);
         var ticketHeader = row();
         ticket.addView(ticketHeader);
         var ticketLabels = column();
         ticketHeader.addView(ticketLabels, new LinearLayout.LayoutParams(0, -2, 1));
-        var quick = text("Quick trade", 17, INK);
+        var quick = text((gas(instrument) ? "Fut " : "") + contract.optString("expiry"), 15, INK);
         bold(quick);
         atm = text("Waiting for ATM strikes", 12, MUTED);
         ticketLabels.addView(quick);
@@ -353,6 +549,39 @@ public final class MainActivity extends Activity {
         ticket.addView(retry, spaced(-1, 5));
         retry.setOnClickListener(view -> submitPending());
 
+        Runnable layout = () -> {
+            boolean compact = getPreferences(MODE_PRIVATE).getBoolean("compact",true);
+            settings.setVisibility(compact ? View.GONE : View.VISIBLE);
+            toggle.setText(compact ? "Expand ▾" : "Collapse ▴");
+            chart.getLayoutParams().height = dp(compact ? 420 : 295);
+            chart.requestLayout();
+        };
+        toggle.setOnClickListener(v -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("compact",settings.getVisibility()==View.VISIBLE).apply();
+            layout.run();
+        });
+        layout.run();
+        var enlarge = button("Full chart",false);
+        chartLegend.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        chartLegend.addView(enlarge);
+        enlarge.setOnClickListener(v -> {
+            int index = quote.indexOfChild(chart);
+            var params = chart.getLayoutParams();
+            quote.removeView(chart);
+            var full = new android.app.Dialog(this,android.R.style.Theme_Material_Light_NoActionBar);
+            var panel = column();
+            var done = button("‹  " + title(instrument) + "  ·  " + minutes + "m   ·   EMA 9 / 20",false);
+            panel.addView(done);
+            panel.addView(chart,new LinearLayout.LayoutParams(-1,0,1));
+            full.setContentView(panel);
+            done.setOnClickListener(view -> full.dismiss());
+            var expandedChart = chart;
+            full.setOnDismissListener(d -> {
+                panel.removeView(expandedChart);
+                quote.addView(expandedChart,index,params);
+            });
+            full.show();
+        });
         var portfolio = section();
         var portfolioHeader = row();
         portfolio.addView(portfolioHeader);
@@ -374,11 +603,12 @@ public final class MainActivity extends Activity {
         portfolio.addView(positions, spaced(-1, 7));
 
         var closed = section();
-        var closedTitle = text("Today’s closed positions", 17, INK);
+        var closedTitle = text("Today’s closed positions   ▾", 17, INK);
         bold(closedTitle);
         closed.addView(closedTitle);
         closedPositions = column();
         closed.addView(closedPositions, spaced(-1, 7));
+        closedTitle.setOnClickListener(v -> closedPositions.setVisibility(closedPositions.getVisibility()==View.VISIBLE ? View.GONE : View.VISIBLE));
         historyDay = null;
         closedRows = new JSONArray();
         historySynced = false;
@@ -390,7 +620,7 @@ public final class MainActivity extends Activity {
     private void changeInterval(int interval) {
         if (minutes == interval) return;
         minutes = interval;
-        chart.clear("Loading futures chart…");
+        chart.clear("Loading chart…");
         styleButton(fiveMinutes, minutes == 5);
         styleButton(fifteenMinutes, minutes == 15);
         connectStream();
@@ -407,17 +637,26 @@ public final class MainActivity extends Activity {
 
     private void connectStream() {
         stopStream();
-        if (!foreground || api == null || futureId == 0) return;
+        if (!foreground || api == null) return;
+        if (!sessionKey().equals(catalogSession) && pending == null && !submitting) { checkCatalog(); return; }
+        if (sessionKey().equals(catalogSession)) scheduleCatalog();
+        if (futureId == 0 && api.legacy) return;
         int request = streamGeneration;
         render();
         try {
-            socket = api.stream(futureId, minutes, new WebSocketListener() {
+            socket = api.stream(futureId, minutes, selected == null || gas(instrument) ? "" : selected.optString("optionExpiry"), new WebSocketListener() {
                 @Override
                 public void onMessage(WebSocket socket, String value) {
                     runOnUiThread(() -> {
                         if (request != streamGeneration || isDestroyed()) return;
                         try {
                             var frame = new JSONObject(value);
+                            if (futureId == 0) {
+                                dashboardQuotes(frame.getJSONArray("dashboard"));
+                                streamReady = true;
+                                reconnectAttempts = 0;
+                                return;
+                            }
                             var updatedFills = frame.optJSONArray("fills");
                             if (updatedFills != null) {
                                 fills = updatedFills;
@@ -462,6 +701,10 @@ public final class MainActivity extends Activity {
             return;
         }
         stopStream();
+        if (futureId == 0) for(var quote : quotes.values()) {
+            quote.setText(R.string.reconnecting);
+            quote.setTextColor(MUTED);
+        }
         int retryGeneration = streamGeneration;
         render();
         long delay = Math.min(30_000, 1000L << Math.min(++reconnectAttempts, 5));
@@ -473,9 +716,10 @@ public final class MainActivity extends Activity {
     private void render() {
         if (futureId == 0) return;
         var price = snapshot == null ? null : snapshot.optJSONObject("futuresPrice");
-        futurePrice.setText(price == null ? "—" : money(price.optDouble("amount")));
-        priceStatus.setText(!streamReady ? "Connecting to live quotes…" : price == null ? "Waiting for futures quote"
-                : price.optBoolean("fresh") ? "Futures CMP · live" : "Last futures quote · stale");
+        futurePrice.setText(price == null ? "—" : gas(instrument) ? money(price.optDouble("amount"))
+                : String.format(Locale.US,"%,.2f",price.optDouble("amount")));
+        priceStatus.setText(!streamReady ? "Connecting to live quotes…" : price == null ? "Waiting for underlying quote"
+                : price.optBoolean("fresh") ? "Live" : "Stale");
         chart.mark(streamReady && price != null && price.optBoolean("fresh") ? price.optDouble("amount") : null);
         JSONArray atmTickets = array(snapshot, "atm");
         var atmCe = side(atmTickets, "CE");
@@ -496,9 +740,9 @@ public final class MainActivity extends Activity {
         String displayedMessage = message;
         if (submitting) displayedMessage = "Submitting order…";
         if (displayedMessage.isEmpty() && supportsSubscriberBuy && snapshot.optInt("eligibleAccounts") > 0)
-            displayedMessage = "ATM buys go to all eligible app_ng broker accounts.";
+            displayedMessage = "All subscribed accounts · " + instrument.optString("source");
         if (displayedMessage.isEmpty() && snapshot != null && snapshot.optInt("eligibleAccounts") == 0) {
-            displayedMessage = "No eligible MCX broker account has app_ng enabled.";
+            displayedMessage = "No eligible subscription · " + instrument.optString("source");
         }
         if (displayedMessage.isEmpty() && snapshot != null && !supportsSubscriberBuy) {
             displayedMessage = "Waiting for the updated trading server.";
@@ -563,6 +807,7 @@ public final class MainActivity extends Activity {
     private void buyTicket(JSONObject ticket, boolean currentAtm, long account) {
         if ((!currentAtm && account <= 0) || ticket == null || !ticket.optBoolean("ready")) return;
         JSONObject body = object();
+        for(String key : new String[]{"source","symbol","exchange"}) put(body,key,instrument.optString(key));
         put(body, "futureId", futureId);
         put(body, "optionId", ticket.optInt("optionId"));
         put(body, "side", ticket.optString("side"));
@@ -657,11 +902,13 @@ public final class MainActivity extends Activity {
         historyLoading = true;
         int requestGeneration = generation;
         var client = api;
-        String account = historyAccount;
+        var item = instrument;
+        String source = item.optString("source");
+        String account = historyAccount + "|" + source;
         history.execute(() -> {
             try {
                 showHistory(requestGeneration, day, closedStore.load(account, day), false);
-                closedStore.save(account, day, client.closedExecutions(day));
+                closedStore.save(account, day, client.closedExecutions(day,source),item);
                 showHistory(requestGeneration, day, closedStore.load(account, day), true);
             } catch (Exception failure) {
                 android.util.Log.w("ClosedPositions", "Could not sync closed positions", failure);

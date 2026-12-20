@@ -27,13 +27,13 @@ final class FuturesChart extends View {
     private double[] ema9 = new double[0];
     private double[] ema20 = new double[0];
     private Double mark;
-    private String placeholder = "Loading futures chart…";
+    private String placeholder = "Loading chart…";
 
     FuturesChart(Context context) {
         super(context);
         float dash = 3 * getResources().getDisplayMetrics().density;
         priceLine = new DashPathEffect(new float[]{dash, dash}, 0);
-        setContentDescription("Natural Gas futures candlestick chart with EMA 9 and EMA 20");
+        setContentDescription("Price candlestick chart with EMA 9 and EMA 20");
     }
 
     void mark(Double price) {
@@ -104,7 +104,7 @@ final class FuturesChart extends View {
         double bottomPrice = low - pad;
         double range = high - low + 2 * pad;
         float left = 3 * density;
-        float right = getWidth() - 54 * density;
+        float right = getWidth() - 62 * density;
         float top = 10 * density;
         float bottom = getHeight() - 23 * density;
         if (right <= left || bottom <= top) return;

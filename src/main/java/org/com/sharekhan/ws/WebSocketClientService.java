@@ -220,9 +220,10 @@ public class WebSocketClientService  {
             var quantities=QuotePayloadParser.extractQuantities(data,bidAsk);
             String exchange = QuotePayloadParser.exchange(data);
             processLtpUpdate(scripCode, ltp, bestBid, bestAsk, exchange, quantities.bid(), quantities.ask());
-            if (exchange == null || "MX".equalsIgnoreCase(exchange) || "MCX".equalsIgnoreCase(exchange)) {
-                eventPublisher.publishEvent(new org.com.sharekhan.appng.AppNgStream.QuoteChanged(scripCode));
+            if (ltp != null && org.com.sharekhan.appng.AppInstrument.indexFeed(scripCode, exchange)) {
+                eventPublisher.publishEvent(new org.com.sharekhan.appng.AppChartData.Tick(scripCode, ltp, java.time.Instant.now()));
             }
+            eventPublisher.publishEvent(new org.com.sharekhan.appng.AppNgStream.QuoteChanged(scripCode));
         }
     }
 

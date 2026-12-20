@@ -732,7 +732,7 @@ public class OrderStatusPollingService {
             if (sharekhanResting) {
                 Instant now = monitorClock.instant();
                 boolean marketOpen = AppNgTrading.brokerLimit(trade)
-                        ? org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(
+                        ? org.com.sharekhan.appng.AppInstrument.open(trade,
                                 LocalDateTime.now(monitorClock.withZone(ZoneId.of("Asia/Kolkata"))))
                         : isMarketOpen(trade.getExchange());
                 if (!marketOpen && now.isBefore(lastTargetPoll.get().plus(SHAREKHAN_TARGET_OFF_HOURS_INTERVAL))) return;

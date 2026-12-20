@@ -1,30 +1,18 @@
-# Natural Gas Trader for Android
+# Quick Trader for Android 0.3.0
 
-The first release is an administrator-operated Simulator pilot for standard MCX Natural Gas. Select a futures expiry to load the 5-minute or 15-minute chart and the linked option chain. Use one-tap Buy ATM or Add, and close the open lots with a simulated market sell or a resting sell limit.
+The first page lists NIFTY 50 Spot, BANK NIFTY Spot, SENSEX Spot and MCX Natural Gas Futures. Tap a card to open the chart. Expand the header to edit the four date shortcuts per instrument. The index chart and ATM use the spot reference. Natural Gas uses a futures chart and its matched option expiry. The index dates come from listed CE/PE contracts. The existing Natural Gas mapping excludes expiry-day options.
 
-## Run the pilot
+| Source setting | Chart | Option segment |
+| --- | --- | --- |
+| app_nifty | NC NIFTY 20000 | NF NIFTY |
+| app_banknifty | NC NiftyBank 26009 | NF BANKNIFTY |
+| app_sensex | BC SENSEX 999901 | BF SENSEX |
+| app_ng | MX NATURALGAS futures | MX NATURALGAS |
 
-1. Deploy the Spring backend from this branch through the existing deployment flow. The app needs the market-data endpoints under `/api/trades/app-ng` and the pilot extensions to the existing signed-in trade APIs. Apply `src/main/resources/db/postgresql/app-ng.sql` before restarting deployments that manage PostgreSQL schema explicitly. Hibernate creates the same fields in environments using schema update.
-2. Enable the existing `app_ng=true` source setting on the intended Simulator account owner. The credential must be active and eligible for automated trading. An explicit `source_broker.app_ng.simulator=false` override blocks routing. Keep other accounts opted out during the pilot.
-3. Build with JDK 17, Android SDK 34, and `./gradlew :app:assembleDebug`. Install `app/build/outputs/apk/debug/app-debug.apk`, and sign in with the normal administrator account. The app uses the production HTTPS address. Set the backend’s `APP_APP_NG_REMEMBER_KEY` to a stable deployment secret to enable the Android sign-in cookie. The app encrypts it with Android Keystore and resumes sign-in for up to 90 days, including across server restarts. Signing out removes the saved token. For emulator testing, use a debug build with `-PappNgDebugServerUrl=http://10.0.2.2:8080`.
+Sources require an explicit enabled user setting. The existing per-broker overrides can narrow an enabled source. For example, to restrict a user to Simulator, set source_broker.app_nifty.sharekhan=false before enabling app_nifty=true. A missing broker override defaults to allowed. The Quick Trade buttons fan out to eligible enabled Simulator and Sharekhan accounts. Add Lots, Close and Cancel Limit target one account and contract. A working limit blocks adds until cancellation.
 
-The current futures quote determines ATM. The server validates the option shown on the button before entry. An add retains the held strike and expiry. Each subscriber gets its own trade records from the existing Simulator adapter. The operator screen groups open lots by exact option contract and totals unrealized P&L before fees across the pilot.
+The existing signed-in admin API serves GET /api/trades/app-ng/instruments. The authenticated WebSocket /api/trades/app-ng/stream accepts futureId=0 for dashboard quotes. For an index chart use its spot ID, minutes=5 or 15 and the selected ISO option expiry. The day-change baseline is the last available prior-session five-minute close from Sharekhan history. Unavailable changes display a dash. An older server returning 404 for the instrument list supports only the legacy Natural Gas view.
 
-Entry fills use the observed option ask. CMP exits use the observed option bid. A sell limit fills only when a fresh bid reaches its price. The Simulator assumes a full fill at that quote, without modeling available size. If a fill quote is unavailable, the app shows the wait or rejection instead of recording a fill. Limit orders remain on the server if the app disconnects. They can be cancelled from the same screen.
+Buy and Add use /admin/trigger-all with the displayed contract, source and persistent action ID. Close and Cancel use /api/trades/square-off/{id}. Closed trades are synchronized by source from /api/orders/executed and cached in Android SQLite by signed-in user, source, date, owner and broker. No new schema or account activation is required on an existing app_ng installation.
 
-The source path is restricted to Simulator credentials in this build. The existing source configuration is the opt-in control for any later rollout.
-
-
-## Existing API integration
-
-| Function | Signed-in API |
-| --- | --- |
-| Futures picker | `GET /api/scripts/raw?exchange=MX&instrument=NATURALGAS` |
-| Buy and Add | `POST /admin/trigger-all` with `source: app_ng`, the displayed option, and an action ID |
-| Open positions and running P&L | `GET /api/orders/executed?scope=simulator&source=app_ng&status=EXECUTED` |
-| Close or cancel a working exit | `POST /api/trades/square-off/{id}` with the action ID and optional price or limit cancellation |
-
-The backend keeps exact-contract validation, persistent retry IDs, grouped exits, the resting Simulator limit monitor, and the linked live futures chart and option ticket quotes. The app groups fills and sums the marked P&L returned by the existing order API. An intentional add has a new action ID and the latest position revision. Transport retries use the original action ID.
-
-
-The app subscribes to LTP and bid/ask for the exact contract. Open positions retain feed demand while the app is in the background. During the late MCX winter session, that demand keeps the connection open until 23:55 IST. Stale books are re-requested at the feed service’s bounded rate. Add and close continue to require a fresh quote on the appropriate side of the book.
+Build with JDK 17, Android SDK 34 and ./gradlew :app:assembleDebug :app:lintDebug. The standard build uses the configured HTTPS server and the existing package. For an isolated emulator test only, -PappNgDebugServerUrl=http://10.0.2.2:18765 creates a separate .preview package.

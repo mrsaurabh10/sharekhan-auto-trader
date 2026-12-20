@@ -46,7 +46,7 @@ final class ClosedPositions extends SQLiteOpenHelper {
         db.execSQL("ALTER TABLE fills ADD COLUMN broker_label TEXT");
     }
 
-    void save(String account, LocalDate day, JSONArray executions) throws JSONException {
+    void save(String account, LocalDate day, JSONArray executions, JSONObject instrument) throws JSONException {
         var db = getWritableDatabase();
         db.beginTransaction();
         try {
@@ -56,9 +56,9 @@ final class ClosedPositions extends SQLiteOpenHelper {
                 String exitedAt = row.optString("exitedAt");
                 long userId = row.optLong("appUserId");
                 long brokerId = row.optLong("brokerCredentialsId");
-                if (userId <= 0 || brokerId <= 0 || !exitedAt.startsWith(day + "T") || !"app_ng".equalsIgnoreCase(row.optString("source"))
-                        || !"MX".equalsIgnoreCase(row.optString("exchange"))
-                        || !"NATURALGAS".equalsIgnoreCase(row.optString("symbol"))
+                if (userId <= 0 || brokerId <= 0 || !exitedAt.startsWith(day + "T") || !instrument.getString("source").equalsIgnoreCase(row.optString("source"))
+                        || !instrument.getString("exchange").equalsIgnoreCase(row.optString("exchange"))
+                        || !instrument.getString("symbol").equalsIgnoreCase(row.optString("symbol"))
                         || row.optInt("scripCode") <= 0 || row.optLong("quantity") <= 0
                         || row.isNull("actualEntryPrice") || row.isNull("exitPrice")) continue;
 

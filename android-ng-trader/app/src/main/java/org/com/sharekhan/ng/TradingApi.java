@@ -24,7 +24,7 @@ import java.util.Collections;
 final class TradingApi {
     private static final String API = "/api/trades/app-ng";
     private static final String REMEMBER_COOKIE = "app-ng-remember";
-    private static final String SOURCE = "app_ng";
+    boolean legacy;
     private final URI base;
     private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
     private String csrfHeader;
@@ -76,16 +76,23 @@ final class TradingApi {
     }
 
     JSONArray contracts() throws IOException, JSONException {
+        try {
+            return new JSONArray(request("GET", API + "/instruments", null, null, false));
+        } catch (ApiError error) {
+            if (error.code != 404) throw error;
+            legacy = true;
+        }
         var master = new JSONObject(request("GET", "/api/scripts/raw?exchange=MX&instrument=NATURALGAS",
                 null, null, false));
-        return Positions.futures(master.getJSONArray("rows"));
+        return new JSONArray().put(new JSONObject().put("symbol", "NATURALGAS").put("exchange","MX")
+                .put("source","app_ng").put("contracts", Positions.futures(master.getJSONArray("rows"))));
     }
 
     private static final OkHttpClient STREAMS = new OkHttpClient.Builder()
             .followRedirects(false).pingInterval(15, TimeUnit.SECONDS).build();
 
-    WebSocket stream(int futureId, int minutes, WebSocketListener listener) throws IOException {
-        URI uri = base.resolve(API + "/stream?futureId=" + futureId + "&minutes=" + minutes);
+    WebSocket stream(int futureId, int minutes, String expiry, WebSocketListener listener) throws IOException {
+        URI uri = base.resolve(API + "/stream?futureId=" + futureId + "&minutes=" + minutes + (expiry.isEmpty() ? "" : "&expiry=" + encode(expiry)));
         var request = new Request.Builder().url(uri.toString());
         for (var header : cookies.get(uri, Collections.emptyMap()).entrySet()) {
             request.header(header.getKey(), String.join("; ", header.getValue()));
@@ -124,15 +131,15 @@ final class TradingApi {
         });
     }
 
-    JSONArray closedExecutions(java.time.LocalDate day) throws IOException, JSONException {
-        return executions("EXITED_SUCCESS", "&exitedOn=" + day);
+    JSONArray closedExecutions(java.time.LocalDate day, String source) throws IOException, JSONException {
+        return executions(source, "EXITED_SUCCESS", "&exitedOn=" + day);
     }
 
-    private JSONArray executions(String status, String filter) throws IOException, JSONException {
+    private JSONArray executions(String source, String status, String filter) throws IOException, JSONException {
         JSONArray executions = new JSONArray();
         int pages = 1;
         for (int page = 0; page < pages; page++) {
-            var result = new JSONObject(request("GET", "/api/orders/executed?scope=app-ng-subscribers&source=" + SOURCE
+            var result = new JSONObject(request("GET", "/api/orders/executed?scope=app-ng-subscribers&source=" + encode(source)
                     + "&status=" + status + filter + "&size=100&page=" + page, null, null, false));
             var rows = result.getJSONArray("content");
             for (int i = 0; i < rows.length(); i++) executions.put(rows.getJSONObject(i));
@@ -150,7 +157,7 @@ final class TradingApi {
         long account = order.optLong("brokerAccountId");
         if ("buy".equals(action)) {
             var trigger = new JSONObject()
-                    .put("source", SOURCE).put("instrument", "NATURALGAS").put("exchange", "MX")
+                    .put("source", order.getString("source")).put("instrument", order.getString("symbol")).put("exchange", order.getString("exchange"))
                     .put("action", "BUY").put("quickTrade", true)
                     .put("spotScripCode", order.getInt("futureId")).put("quantity", order.getInt("lots"))
                     .put("optionType", order.getString("side")).put("strikePrice", order.getDouble("strike"))

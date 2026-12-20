@@ -49,6 +49,8 @@ public class AppNgStream extends TextWebSocketHandler {
         final int future;
         final int minutes;
         Set<Integer> codes;
+        Set<Integer> dashboard;
+        java.time.LocalDate selected;
         boolean queued;
         boolean positionChange;
         boolean chartChange;
@@ -93,7 +95,17 @@ public class AppNgStream extends TextWebSocketHandler {
                 positionChange = false;
             }
             try {
-                var screen = trading.snapshot(future);
+                if (dashboard != null) {
+                    var quotes = market.dashboard(dashboard);
+                    synchronized (this) {
+                        if (closed) return;
+                        market.retainStream("app-ng-stream:" + socket.getId(), future, codes, dashboard);
+                        codes = dashboard;
+                        socket.sendMessage(new TextMessage(json.writeValueAsString(Map.of("dashboard", quotes))));
+                    }
+                    return;
+                }
+                var screen = selected == null ? trading.snapshot(future) : trading.snapshot(future, selected);
                 var next = new HashSet<Integer>();
                 next.add(future);
                 screen.atm().forEach(ticket -> next.add(ticket.optionId()));
@@ -147,8 +159,20 @@ public class AppNgStream extends TextWebSocketHandler {
             int future = Integer.parseInt(query.getFirst("futureId"));
             int minutes = Integer.parseInt(query.getFirst("minutes"));
             if (minutes != 5 && minutes != 15) throw new IllegalArgumentException();
-            market.future(market.chain(), future);
             var client = new Client(session, future, minutes);
+            if (future == 0) {
+                var board = new HashSet<Integer>();
+                for (var instrument : market.instruments()) {
+                    if (!instrument.contracts().isEmpty()) board.add(instrument.contracts().getFirst().id());
+                }
+                client.dashboard = Set.copyOf(board);
+            } else if (AppInstrument.of(future).spot != 0) {
+                market.indexChain(future, false);
+                if (query.getFirst("expiry") != null)
+                    client.selected = java.time.LocalDate.parse(query.getFirst("expiry"));
+            } else {
+                market.future(market.chain(), future);
+            }
             clients.put(session.getId(), client);
             client.wake(true, true, true);
         } catch (Exception invalid) {

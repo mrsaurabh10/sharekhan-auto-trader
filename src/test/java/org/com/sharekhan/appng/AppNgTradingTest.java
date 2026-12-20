@@ -82,6 +82,7 @@ class AppNgTradingTest {
     private TradeExecutionService engine;
     @Autowired UserConfigService configs;
     @MockBean TradingMessageService sources;
+    @MockBean AppChartData charts;
     @MockBean NaturalGasMarketData candles;
     @MockBean WebSocketSubscriptionService subscriptions;
     @MockBean AdxDmiMarketData adx;
@@ -134,6 +135,49 @@ class AppNgTradingTest {
         tick(PUT_290, 12.55, 12.5, 12.6);
         tick(CALL_300, 10.1, 10.05, 10.15);
         tick(PUT_300, 15.3, 15.25, 15.35);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value=AppInstrument.class, names={"NIFTY","BANKNIFTY","SENSEX"})
+    void indexSourceRoutesOnlySelectedExpiryAndSubscribedAccount(AppInstrument index) {
+        var day = LocalDate.now(AppNgMarket.MARKET_ZONE).with(java.time.temporal.TemporalAdjusters.nextOrSame(java.time.DayOfWeek.MONDAY));
+        var now = day.atTime(11,0).atZone(AppNgMarket.MARKET_ZONE);
+        ReflectionTestUtils.setField(trading, "marketClock", java.time.Clock.fixed(now.toInstant(),AppNgMarket.MARKET_ZONE));
+        try {
+            scripts.save(ScriptMasterEntity.builder().scripCode(index.spot).tradingSymbol(index.alias)
+                    .exchange(index.cash).instrumentType("EQ").build());
+            quotes.recordQuote(index.spot,null,null,25010d,"SHAREKHAN_WS",index.cash,"scrip:"+index.spot,null,null);
+            for (int n=0;n<4;n++) {
+                int code=50001+n;
+                scripts.save(ScriptMasterEntity.builder().scripCode(code).tradingSymbol(index.name()).instrumentType("OI")
+                        .exchange(index.derivatives).expiry(day.plusDays(n<2?0:7).format(DateTimeFormatter.ofPattern("dd/MM/uuuu")))
+                        .strikePrice(25000d).optionType(n%2==0?"CE":"PE").lotSize(20)
+                        .tickSize(index==AppInstrument.SENSEX?null:0.05).build());
+                quotes.recordQuote(code,100d,101d,100.5,"SHAREKHAN_WS",index.derivatives,"scrip:"+code,100d,100d);
+            }
+            when(sources.isSourceEnabledForUser(2L,index.source)).thenReturn(true);
+            var selected=trading.snapshot(index.spot,day.plusDays(7));
+            assertThat(selected.eligibleAccounts()).isEqualTo(1);
+            assertThat(selected.subscriberAtm()).extracting(AppNgTrading.Ticket::optionId).containsExactly(50003,50004);
+            assertThat(selected.subscriberAtm()).allMatch(AppNgTrading.Ticket::ready);
+            var stale = new AppNgTrading.Buy(UUID.randomUUID(),index.spot,50003,"CE",1,false,0,
+                    day.format(DateTimeFormatter.ofPattern("dd/MM/uuuu")),25000d);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> trading.buyForSubscribers(stale,true))
+                    .hasMessageContaining("displayed option");
+            assertThat(trades.findBySource(index.source)).isEmpty();
+            trading.buyForSubscribers(new AppNgTrading.Buy(UUID.randomUUID(),index.spot,50003,"CE",1,false,0,
+                    selected.subscriberAtm().getFirst().expiry(),25000d),true);
+            var leg=trades.findBySource(index.source).getFirst();
+            assertThat(leg.getAppUserId()).isEqualTo(2L);
+            assertThat(leg.getExchange()).isEqualTo(index.derivatives);
+            assertThat(leg.getSymbol()).isEqualTo(index.name());
+            assertThat(trading.snapshot(index.spot,day).positionTickets().getFirst().optionId()).isEqualTo(50003);
+            trading.squareOff(leg.getId(),java.util.UUID.randomUUID(),110d,null,false,leg.getBrokerCredentialsId(),true);
+            assertThat(trades.findById(leg.getId()).orElseThrow().getAppNgLimitPrice()).isEqualTo(110d);
+            assertThat(trades.findBySource("app_ng")).isEmpty();
+        } finally {
+            ReflectionTestUtils.setField(trading, "marketClock", java.time.Clock.system(AppNgMarket.MARKET_ZONE));
+        }
     }
 
     @Test
