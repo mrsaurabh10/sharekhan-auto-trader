@@ -104,6 +104,37 @@ class OrderStatusPollingServiceSharekhanTargetTest {
     }
 
     @Test
+    void gasEntryConfirmsAt2332DuringWinterButDoesNotExtendSummerOrStrategyHours() {
+        trade.setExchange("MX");
+        trade.setSymbol("NATURALGAS");
+        trade.setStatus(TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION);
+        trade.setExitOrderId(null);
+        trade.setExitReason(null);
+        trade.setSource("app_ng");
+        var full = history("Fully Executed", trade.getOrderId(), 625, 0);
+        full.getJSONArray("data").getJSONObject(0).put("buySell", "B")
+                .put("updateDate", "2026-12-21 23:32:29");
+        when(broker.fetchOrderStatus(eq(trade), any(), eq(trade.getOrderId()))).thenReturn(full);
+        service.monitorOrderStatus(trade);
+        var callback = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).scheduleWithFixedDelay(callback.capture(), eq(250L), eq(2000L), eq(TimeUnit.MILLISECONDS));
+        setTime("2026-06-22T18:02:30Z");
+        callback.getValue().run();
+        setTime("2026-12-21T18:25:00Z");
+        callback.getValue().run();
+        setTime("2026-12-21T18:02:30Z");
+        trade.setSource("strategy:MCX_NATURALGAS_ATM_BREAKOUT");
+        callback.getValue().run();
+        verifyNoInteractions(broker);
+        trade.setSource("app_ng");
+        callback.getValue().run();
+        verify(broker).fetchOrderStatus(eq(trade), any(), eq(trade.getOrderId()));
+        assertThat(trade.getStatus()).isEqualTo(TriggeredTradeStatus.EXECUTED);
+        verify(engine).handleEntryOrderExecution(trade);
+        verify(timer).cancel(false);
+    }
+
+    @Test
     void liveLimitKeepsMonitoringAfterCancelRejectionAndReleasesOnVerifiedCancellation() {
         setTime("2026-12-04T04:34:00Z");
         trade.setSymbol("NATURALGAS");

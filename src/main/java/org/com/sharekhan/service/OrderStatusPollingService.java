@@ -360,6 +360,15 @@ public class OrderStatusPollingService {
         }
     }
 
+    private boolean confirmationSessionOpen(TriggeredTradeSetupEntity trade, String broker) {
+        if ("Sharekhan".equalsIgnoreCase(broker) && "app_ng".equalsIgnoreCase(trade.getSource())
+                && "MX".equalsIgnoreCase(trade.getExchange())) {
+            return org.com.sharekhan.strategy.mcx.NaturalGasSession.appMarketOpen(
+                    LocalDateTime.now(monitorClock.withZone(ZoneId.of("Asia/Kolkata"))));
+        }
+        return isMarketOpen(trade.getExchange());
+    }
+
     private boolean isMarketOpen(String exchange) {
         if (exchange == null) return false;
         ZoneId zoneId = ZoneId.of("Asia/Kolkata");
@@ -441,7 +450,7 @@ public class OrderStatusPollingService {
                             && !Objects.equals(registration.credential(), ctx.getBrokerCredentialsId())))) return;
                 dhan="Dhan".equalsIgnoreCase(ctx.getBrokerName());
                 if(pushed==null) {
-                    if(!dhan && !sharekhanResting && !isMarketOpen(currentTrade.getExchange()))return;
+                    if(!dhan && !sharekhanResting && !confirmationSessionOpen(currentTrade, ctx.getBrokerName()))return;
                     if(dhan) {
                         if(budget.finalAttempted)return;
                         finalDhanAttempt=!monitorClock.instant().isBefore(dhanDeadline(currentTrade));
