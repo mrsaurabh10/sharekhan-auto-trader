@@ -713,7 +713,7 @@ public class StrategySupport {
                 .orElse(null);
     }
 
-    private LocalDate parseExpiry(String raw) {
+    LocalDate parseExpiry(String raw) {
         String trimmed = raw != null ? raw.trim() : null;
         if (!StringUtils.hasText(trimmed)) {
             return null;

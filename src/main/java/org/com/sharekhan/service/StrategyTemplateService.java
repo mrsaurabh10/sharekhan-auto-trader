@@ -55,6 +55,8 @@ public class StrategyTemplateService {
 
     public StrategyApplyResponse apply(StrategyApplyRequest request) {
         validate(request);
+        if (org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(request.getTemplateId().trim()))
+            org.com.sharekhan.strategy.FnoBtstAtmCallStrategy.configure(request);
         if (isAutomaticUniverseTemplate(request.getTemplateId()) && !StringUtils.hasText(request.getSymbol())) {
             request.setSymbol("FNO_UNIVERSE");
         }
@@ -94,6 +96,8 @@ public class StrategyTemplateService {
     }
 
     public void validateConfiguration(StrategyApplyRequest request) {
+        var selected = evaluators.get(normalizeTemplateId(request.getTemplateId()));
+        if (selected instanceof org.com.sharekhan.strategy.FnoBtstAtmCallStrategy btst) btst.validateAccount(request);
         if (org.com.sharekhan.strategy.batman.BatmanRules.TEMPLATE.equalsIgnoreCase(request.getTemplateId().trim())) {
             var evaluator=evaluators.get(org.com.sharekhan.strategy.batman.BatmanRules.TEMPLATE);
             if(evaluator instanceof org.com.sharekhan.strategy.batman.BatmanStrategy batman) batman.validateConfiguration(request);
@@ -152,7 +156,8 @@ public class StrategyTemplateService {
     private boolean isAutomaticUniverseTemplate(String templateId) {
         return Stock0925MoverAtrBreakoutStrategy.TEMPLATE_ID.equalsIgnoreCase(templateId == null ? "" : templateId.trim())
                 || isFnoMoverTemplate(templateId)
-                || MarketauxSentimentSwingAtrStrategy.TEMPLATE_ID.equalsIgnoreCase(normalizeTemplateId(templateId));
+                || MarketauxSentimentSwingAtrStrategy.TEMPLATE_ID.equalsIgnoreCase(normalizeTemplateId(templateId))
+                || org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(normalizeTemplateId(templateId));
     }
 
     private String normalizeTemplateId(String value) {

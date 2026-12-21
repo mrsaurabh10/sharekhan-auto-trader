@@ -42,7 +42,7 @@ public class BatmanBooks {
     public synchronized QuoteCacheService.QuoteSnapshot marketBook(int code,String exchange){
         var script=scripts.findByScripCode(code);if(script==null||!exchange.equals(script.getExchange()))return null;
         var exact=shoonya.getExactQuote(script).orElse(null);if(exact==null||exact.quote()==null||!exact.quote().hasConfirmedIdentity())return null;
-        String providerExchange="NF".equals(exchange)?"NFO":"BF".equals(exchange)?"BFO":"";
+        String providerExchange=("NF".equals(exchange)||"NFO".equals(exchange))?"NFO":"BF".equals(exchange)?"BFO":"";
         if(!providerExchange.equals(exact.exchange()))return null;
         var q=exact.quote();Double bid=positive(q.bestBid())?q.bestBid():q.lastPrice(),ask=positive(q.bestAsk())?q.bestAsk():q.lastPrice();
         if(!positive(bid)||!positive(ask))return null;
@@ -60,13 +60,16 @@ public class BatmanBooks {
     }
     public synchronized String reason(int code){return reasons.getOrDefault(code,"No usable exact option book");}
     public synchronized QuoteCacheService.QuoteSnapshot book(int code,String exchange){return book(code,exchange,false,0);}
-    public synchronized QuoteCacheService.QuoteSnapshot book(int code,String exchange,boolean buy,long units){
+    public QuoteCacheService.QuoteSnapshot book(int code,String exchange,boolean buy,long units){
+        return book(code,exchange,buy,units,.05);
+    }
+    public synchronized QuoteCacheService.QuoteSnapshot book(int code,String exchange,boolean buy,long units,double maxSpread){
         var script=scripts.findByScripCode(code);
         if(script==null||!exchange.equals(script.getExchange())){reasons.put(code,"Execution contract unavailable");return null;}
         watch(script);var now=Instant.now();var shared=cache.getSharekhanSnapshot(code).orElse(null);
-        if(shared!=null&&"SHAREKHAN_WS".equals(shared.getBookSource())&&exchange.equals(shared.getBookExchange())&&("scrip:"+code).equals(shared.getBookProviderIdentity())&&usable(shared,now,buy,units))return shared;
+        if(shared!=null&&"SHAREKHAN_WS".equals(shared.getBookSource())&&exchange.equals(shared.getBookExchange())&&("scrip:"+code).equals(shared.getBookProviderIdentity())&&usable(shared,now,buy,units,maxSpread))return shared;
         var depth=mstock.book(code);
-        if(depth!=null&&exchange.equals(depth.getBookExchange())&&usable(depth,now,buy,units))return depth;
+        if(depth!=null&&exchange.equals(depth.getBookExchange())&&usable(depth,now,buy,units,maxSpread))return depth;
         var old=issued.get(code);
         if(old==null||!old.attempted().plusSeconds(2).isAfter(now)){
             issued.put(code,new Issued(now,null,null));
@@ -82,12 +85,12 @@ public class BatmanBooks {
             }
             old=issued.get(code);
         }
-        if(old!=null&&recent(old.providerAt(),Instant.now())&&usable(old.snapshot(),Instant.now(),buy,units))return old.snapshot();
+        if(old!=null&&recent(old.providerAt(),Instant.now())&&usable(old.snapshot(),Instant.now(),buy,units,maxSpread))return old.snapshot();
         // Asynchronous full-feed packets may have arrived during the REST request.
         shared=cache.getSharekhanSnapshot(code).orElse(null);depth=mstock.book(code);now=Instant.now();
-        if(shared!=null&&"SHAREKHAN_WS".equals(shared.getBookSource())&&exchange.equals(shared.getBookExchange())&&("scrip:"+code).equals(shared.getBookProviderIdentity())&&usable(shared,now,buy,units))return shared;
-        if(depth!=null&&exchange.equals(depth.getBookExchange())&&usable(depth,now,buy,units))return depth;
-        reasons.put(code,"No provider passed exact identity, 5-second freshness, spread <=5% and "+(buy?"ask":"bid")+" quantity >="+units+"; "+mstock.availability());
+        if(shared!=null&&"SHAREKHAN_WS".equals(shared.getBookSource())&&exchange.equals(shared.getBookExchange())&&("scrip:"+code).equals(shared.getBookProviderIdentity())&&usable(shared,now,buy,units,maxSpread))return shared;
+        if(depth!=null&&exchange.equals(depth.getBookExchange())&&usable(depth,now,buy,units,maxSpread))return depth;
+        reasons.put(code,"No provider passed exact identity, 5-second freshness, spread <= "+(100*maxSpread)+"% and "+(buy?"ask":"bid")+" quantity >="+units+"; "+mstock.availability());
         return null;
     }
     public synchronized List<Map<String,Object>> diagnostics(){
@@ -102,7 +105,10 @@ public class BatmanBooks {
         return result;
     }
     static boolean usable(QuoteCacheService.QuoteSnapshot q,Instant now,boolean buy,long units){
-        return valid(q,now)&&(q.getBestAsk()-q.getBestBid())/q.getBestAsk()<=.05&&(buy?q.getAskQuantity():q.getBidQuantity())>=units;
+        return usable(q,now,buy,units,.05);
+    }
+    private static boolean usable(QuoteCacheService.QuoteSnapshot q,Instant now,boolean buy,long units,double maxSpread){
+        return valid(q,now)&&(q.getBestAsk()-q.getBestBid())/q.getBestAsk()<=maxSpread&&(buy?q.getAskQuantity():q.getBidQuantity())>=units;
     }
     public static boolean valid(QuoteCacheService.QuoteSnapshot q,Instant now){return q!=null&&q.hasBook()&&q.isCoherentBook()&&Double.isFinite(q.getBestBid())&&Double.isFinite(q.getBestAsk())&&q.getBestBid()<=q.getBestAsk()&&q.getBidQuantity()!=null&&Double.isFinite(q.getBidQuantity())&&q.getBidQuantity()>=0&&q.getAskQuantity()!=null&&Double.isFinite(q.getAskQuantity())&&q.getAskQuantity()>=0&&recent(q.getLastBookAt(),now);}
     private static boolean recent(Instant t,Instant now){return t!=null&&!t.isAfter(now)&&!t.isBefore(now.minusSeconds(5));}

@@ -700,10 +700,13 @@ public class TradeExecutionService {
                                                    boolean attemptBrokerSideEntryOrder) {
 
         rejectAppNgSource(request);
+        if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(request.getSource())
+                && (runCoordinator == null || !runCoordinator.ownsBtstEntry(request)))
+            throw new InvalidTradeRequestException("BTST entries require a scheduled Simulator strategy run");
         if(runCoordinator!=null) runCoordinator.attach(request);
         if(org.com.sharekhan.strategy.mcx.NaturalGasAveragingStrategy.SOURCE.equalsIgnoreCase(request.getSource()) && request.getStrategyRunId()==null)
             throw new InvalidTradeRequestException("NG averaging entries require a server-owned strategy basket");
-        if (onboardingAccess != null) onboardingAccess.requireOnboardedReady(request.getUserId(), request.getBrokerCredentialsId());
+        requireStrategyEntryAccount(request.getUserId(), request.getBrokerCredentialsId(), request.getSource());
         // Determine exchange and whether it's a no-strike exchange (NC/BC)
         normalizeCashEquityExchange(request);
         normalizedEntryAction(request);
@@ -1560,6 +1563,17 @@ public class TradeExecutionService {
 
         final String exch = request.getExchange() == null ? null : request.getExchange().toUpperCase(Locale.ROOT);
 
+        if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(request.getSource())) {
+            var matches = scriptMasterRepository.findBtstStockCalls(instrument.toUpperCase(Locale.ROOT)).stream()
+                    .filter(contract -> Objects.equals(exch, contract.getExchange())
+                            && Objects.equals(request.getExpiry(), contract.getExpiry())
+                            && Objects.equals(request.getStrikePrice(), contract.getStrikePrice()))
+                    .toList();
+            if (matches.size() != 1 || !"CE".equals(request.getOptionType()))
+                throw new InvalidTradeRequestException("Exact BTST NSE stock call is missing or ambiguous");
+            return matches.getFirst();
+        }
+
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy");
         ZoneId zoneId = ZoneId.of("Asia/Kolkata");
         LocalDateTime now = LocalDateTime.now(zoneId);
@@ -1890,6 +1904,13 @@ public class TradeExecutionService {
     }
 
     private void squareOffAtCurrentTradedPrice(TriggeredTradeSetupEntity trade,String reason) {
+        if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(trade.getSource())) {
+            var book = batmanBooks.book(trade.getScripCode(), trade.getExchange(), false, trade.getQuantity(), 1.0);
+            if (!org.com.sharekhan.strategy.batman.BatmanBooks.valid(book, Instant.now()))
+                throw new IllegalStateException("Fresh BTST option bid unavailable");
+            squareOff(trade, book.getBestBid(), reason);
+            return;
+        }
         Double price=strategyProfitExitQuote(trade,Instant.now()).map(q -> TradeSide.isShort(trade) ? q.getBestAsk() : q.getBestBid())
                 .orElseGet(()->org.com.sharekhan.strategy.batman.BatmanRules.owns(trade.getSource())?null:resolveEntryReferencePrice(trade.getScripCode(),"strategyRunExit"));
         if(price==null) throw new IllegalStateException("Fresh traded exit price unavailable");
@@ -1984,7 +2005,9 @@ public class TradeExecutionService {
         final boolean isNoStrikeExchange = isCashEquityExchange(exch);
         ScriptMasterEntity script = resolveScriptForRequest(request, isNoStrikeExchange);
 
-        if (!isNoStrikeExchange && !org.com.sharekhan.coveredcall.CoveredCallRules.owns(request.getSource()) && !org.com.sharekhan.strategy.batman.BatmanRules.owns(request.getSource())) {
+        if (!isNoStrikeExchange && !org.com.sharekhan.coveredcall.CoveredCallRules.owns(request.getSource())
+                && !org.com.sharekhan.strategy.batman.BatmanRules.owns(request.getSource())
+                && !org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(request.getSource())) {
             Double optionLtp = resolveEntryReferencePrice(script.getScripCode(), "executeTriggeredTrade",
                     () -> entryQuoteWindowOpen(request.getSource()));
             if (optionLtp == null) {
@@ -2635,7 +2658,7 @@ public class TradeExecutionService {
 
             if (onboardingAccess != null) {
                 try {
-                    onboardingAccess.requireOnboardedReady(trigger.getAppUserId(), trigger.getBrokerCredentialsId());
+                    requireStrategyEntryAccount(trigger.getAppUserId(), trigger.getBrokerCredentialsId(), trigger.getSource());
                 } catch (org.springframework.web.server.ResponseStatusException | org.springframework.security.access.AccessDeniedException blocked) {
                     if (AppNgTrading.owns(trigger.getSource())) {
                         throw new EntryNotReadyException("Connect your broker account and enable trading before placing this order.");
@@ -2649,6 +2672,9 @@ public class TradeExecutionService {
             }
 
             BrokerService brokerService = brokerServiceFactory.getService(ctx.getBrokerName());
+            if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(trigger.getSource())
+                    && !Broker.SIMULATOR.getDisplayName().equalsIgnoreCase(ctx.getBrokerName()))
+                throw new InvalidTradeRequestException("F&O BTST requires Simulator");
             if(org.com.sharekhan.strategy.mcx.NaturalGasAveragingStrategy.SOURCE.equalsIgnoreCase(trigger.getSource())
                     && !Broker.SIMULATOR.getDisplayName().equalsIgnoreCase(ctx.getBrokerName()))
                 throw new InvalidTradeRequestException("NG Trend Averaging supports Simulator only");
@@ -6871,7 +6897,7 @@ public class TradeExecutionService {
             var entryNow = LocalDateTime.now(ZoneId.of("Asia/Kolkata"));
             if (!org.com.sharekhan.strategy.straddle.ExpiryStraddleRules.entryAllowed(requestEntity.getSource(),entryNow)) return null;
         }
-        if (onboardingAccess != null) onboardingAccess.requireOnboardedReady(requestEntity.getAppUserId(), requestEntity.getBrokerCredentialsId());
+        requireStrategyEntryAccount(requestEntity.getAppUserId(), requestEntity.getBrokerCredentialsId(), requestEntity.getSource());
         if (isIntradayRequest(requestEntity) && !isIntradayEntryWindowOpen(requestEntity.getSource())) {
             log.info("Blocking queued intraday entry request {} after the {} IST cutoff",
                     requestEntity != null ? requestEntity.getId() : null, INTRADAY_ENTRY_CUTOFF);
@@ -6920,7 +6946,9 @@ public class TradeExecutionService {
         var batmanPrice=batmanMarketEntry==null?java.util.OptionalDouble.empty():batmanMarketEntry.requestPrice(requestEntity);
         if(batmanPrice.isPresent())ltp=batmanPrice.getAsDouble();
         if(org.com.sharekhan.coveredcall.CoveredCallRules.owns(requestEntity.getSource())) ltp=requestEntity.getEntryPrice();
-        if (!isMxExchange && batmanPrice.isEmpty() && !org.com.sharekhan.coveredcall.CoveredCallRules.owns(requestEntity.getSource())) {
+        boolean btst = org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(requestEntity.getSource());
+        if (btst) ltp = requestEntity.getEntryPrice();
+        if (!isMxExchange && !btst && batmanPrice.isEmpty() && !org.com.sharekhan.coveredcall.CoveredCallRules.owns(requestEntity.getSource())) {
             ltp = resolveEntryReferencePrice(optionScripCode, "executeTradeFromEntity",
                     () -> entryQuoteWindowOpen(requestEntity.getSource()));
 
@@ -7060,7 +7088,16 @@ public class TradeExecutionService {
                 || source.contains("FNO_0925_MOVER_ATR_BREAKOUT"));
     }
 
+    private void requireStrategyEntryAccount(Long user, Long broker, String source) {
+        if (onboardingAccess == null) return;
+        if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(source))
+            onboardingAccess.requireOwnedActiveSimulator(user, broker);
+        else onboardingAccess.requireOnboardedReady(user, broker);
+    }
+
     private boolean entryQuoteWindowOpen(String source) {
+        if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(source))
+            return org.com.sharekhan.strategy.FnoBtstRules.entryWindow(LocalDateTime.now(entryClock).toLocalTime());
         if (org.com.sharekhan.strategy.adxdmi.AdxDmiRules.premium(source))
             return org.com.sharekhan.strategy.adxdmi.AdxDmiEntryAdmission.entryWindow(LocalDateTime.now(entryClock));
         if (org.com.sharekhan.strategy.mcx.NaturalGasSession.owns(source))

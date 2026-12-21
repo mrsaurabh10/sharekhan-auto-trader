@@ -51,7 +51,9 @@
   const orderColumns = [['Instrument', 'symbol'], ['Side', r=>r.entryAction || 'BUY'], ['Exchange','exchange'], ['Quantity', row => row.lots ? window.StrategyRunView.signedQuantity(row,row.lots)+' lots' : window.StrategyRunView.signedQuantity(row)], ['Entry ₹', 'entryPrice'], ['Stop-loss ₹','stopLoss'], ['Target ₹','target1'], ['Status', row => window.StrategyRunView?.statusTag(row.status || 'PENDING',row.reason) || badge(row.status || 'PENDING')], ['Source', r=>window.StrategyRunView?.sourceTag(r.source) || r.source || 'Unspecified']];
   function readyBrokers() { return state.brokers.filter(b => ['Sharekhan','Dhan','MStock'].includes(b.brokerName) && b.connected && b.active && b.tradingEnabled); }
   function readyStrategyBrokers() {
-    return $('#subscriptionForm').elements.templateId.value==='NIFTY_THREE_CANDLE_ATM'
+    const template = $('#subscriptionForm').elements.templateId.value;
+    if (template === 'FNO_BTST_ATM_CE') return state.brokers.filter(b => String(b.brokerName).toUpperCase() === 'SIMULATOR' && b.active);
+    return template==='NIFTY_THREE_CANDLE_ATM'
       ? state.brokers.filter(b=>['SIMULATOR','SHAREKHAN','MSTOCK','DHAN'].includes(String(b.brokerName).toUpperCase()) && b.active)
       : readyBrokers();
   }
@@ -186,13 +188,14 @@
         const naturalGas = ['MCX_NATURALGAS_ATM_BREAKOUT','MCX_NATURALGAS_SCALPING','MCX_NATURALGAS_TREND_AVERAGING'].includes(template.id);
         const adxDmi = template.id === 'ADX_DMI_FIXED_PARTIALS';
         const niftyThree = template.id === 'NIFTY_THREE_CANDLE_ATM';
-        f.elements.intraday.disabled = template.id === 'EXPIRY_LONG_STRADDLE' || naturalGas || niftyThree || adxDmi;
-        if (f.elements.intraday.disabled) f.elements.intraday.checked = true;
+        const btst = template.id === 'FNO_BTST_ATM_CE';
+        f.elements.intraday.disabled = template.id === 'EXPIRY_LONG_STRADDLE' || naturalGas || niftyThree || adxDmi || btst;
+        if (f.elements.intraday.disabled) f.elements.intraday.checked = !btst;
         const straddle = template.id === 'EXPIRY_LONG_STRADDLE';
         $('#subscriptionProfitTargetRow').hidden = true;
         f.elements.profitTargetPerLot.disabled = true;
         $('#subscriptionRunRisk').querySelector('[data-risk-field=amountMode]').value=straddle ? 'PER_LOT' : 'TOTAL';
-        const automatic = /FNO_0925|STOCK_0925|MARKETAUX/.test(template.id);
+        const automatic = /FNO_0925|STOCK_0925|MARKETAUX|FNO_BTST_ATM_CE/.test(template.id);
         f.elements.symbol.value = niftyThree ? 'NIFTY' : naturalGas ? 'NATURALGAS' : automatic ? 'FNO_UNIVERSE' : template.id === 'EXPIRY_LONG_STRADDLE' ? 'NIFTY' : '';
         f.elements.symbol.readOnly = automatic || naturalGas;
         if(niftyThree)f.elements.symbol.placeholder='Select exchange and symbol';
@@ -204,7 +207,7 @@
         f.elements.lots.readOnly = averaging;
         window.StrategyRunView.averagingHelp($('#subscriptionRunRisk'),averaging);
         window.StrategyRunView.niftyThreeHelp($('#subscriptionRunRisk'),niftyThree);
-        $('#subscriptionRunRisk').querySelectorAll('[data-risk-field]').forEach(field=>{field.readOnly=averaging || niftyThree || adxDmi;if(field.tagName==='SELECT')field.disabled=averaging || niftyThree || adxDmi;});
+        $('#subscriptionRunRisk').querySelectorAll('[data-risk-field]').forEach(field=>{field.readOnly=averaging || niftyThree || adxDmi || btst;if(field.tagName==='SELECT')field.disabled=averaging || niftyThree || adxDmi || btst;});
         if (adxDmi) f.elements.lots.value='3';
         if (averaging) {
           f.elements.lots.value='4';

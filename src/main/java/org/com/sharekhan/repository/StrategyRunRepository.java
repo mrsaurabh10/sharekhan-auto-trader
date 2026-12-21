@@ -20,6 +20,9 @@ public interface StrategyRunRepository extends JpaRepository<StrategyRun,String>
     @Modifying(clearAutomatically=true,flushAutomatically=true) @Transactional
     @Query("update StrategyRun r set r.message=:message where r.id=:id and r.status='OPEN' and (r.message is null or r.message<>:message)")
     int recordMessage(@Param("id") String id,@Param("message") String message);
+    @Modifying(clearAutomatically=true,flushAutomatically=true) @Transactional
+    @Query("update StrategyRun r set r.message='BTST entry attempted' where r.id=:id and r.templateId='FNO_BTST_ATM_CE' and r.status='OPEN' and r.message='Strategy instance active'")
+    int claimBtstEntry(@Param("id") String id);
     List<StrategyRun> findBySubscriptionIdAndStatusIn(Long subscriptionId,List<String> statuses);
     @Modifying(clearAutomatically=true,flushAutomatically=true) @Transactional
     @Query("update StrategyRun r set r.status='CLOSING',r.closeRequestedAt=:now,r.exitReason=:reason,r.message='Closing positions; waiting for broker confirmation' where r.id=:id and r.status='OPEN'")
