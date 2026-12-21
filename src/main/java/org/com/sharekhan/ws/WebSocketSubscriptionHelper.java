@@ -23,6 +23,8 @@ public class WebSocketSubscriptionHelper implements WebSocketSubscriptionService
     private final java.util.Map<String,java.time.Instant> fullRefreshAt=new ConcurrentHashMap<>();
     private final Set<String> sentFeeds=ConcurrentHashMap.newKeySet();
     private final java.util.Map<String,java.time.Instant> lastLtpTicks=new ConcurrentHashMap<>();
+    private static final Set<String> INDEX_KEYS = Set.of("NC20000", "NC26009", "BC999901");
+    private final java.util.Map<String,java.time.Instant> lastIndexRequest = new java.util.HashMap<>();
     private volatile boolean feedConnectionReady=true;
     private java.time.Clock fullFeedClock=java.time.Clock.systemUTC();
 
@@ -71,7 +73,26 @@ public class WebSocketSubscriptionHelper implements WebSocketSubscriptionService
         sentFeeds.remove(refKey("full",key));
         return requestIfNeeded("full",key);
     }
-    public synchronized void connectionLost(){feedConnectionReady=false;sentFeeds.clear();lastLtpTicks.clear();fullRefreshAt.clear();}
+    /** Recover only a silent, still-owned spot stream. Never disconnect other shared subscribers. */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 5000)
+    public synchronized void refreshSilentIndices() {
+        var now = fullFeedClock.instant();
+        var local = now.atZone(java.time.ZoneId.of("Asia/Kolkata"));
+        if (local.getDayOfWeek().getValue() > 5 || local.toLocalTime().isBefore(java.time.LocalTime.of(9,15))
+                || !local.toLocalTime().isBefore(java.time.LocalTime.of(15,30))
+                || !feedConnectionReady || !connector.isConnected()) return;
+        for (String key : INDEX_KEYS) {
+            if (!liveLtpOwners.containsValue(key)) continue;
+            var last = lastLtpTicks.get(key);
+            var request = lastIndexRequest.get(key);
+            if (last != null && last.isAfter(now.minusSeconds(15))) continue;
+            if (request != null && request.isAfter(now.minusSeconds(15))) continue;
+            sentFeeds.remove(refKey("ltp",key));
+            requestIfNeeded("ltp",key);
+        }
+    }
+
+    public synchronized void connectionLost(){lastIndexRequest.clear();feedConnectionReady=false;sentFeeds.clear();lastLtpTicks.clear();fullRefreshAt.clear();}
     @Override public synchronized void restoreOwnedLtpFeeds() {
         feedConnectionReady=true;
         for(String key:new java.util.HashSet<>(liveLtpOwners.values()))requestIfNeeded("ltp",key);
@@ -101,6 +122,7 @@ public class WebSocketSubscriptionHelper implements WebSocketSubscriptionService
     private boolean requestIfNeeded(String mode,String key) {
         String ref=refKey(mode,key);
         if(!feedConnectionReady||sentFeeds.contains(ref)||!connector.isConnected())return false;
+        if ("ltp".equals(mode) && INDEX_KEYS.contains(key)) lastIndexRequest.put(key, fullFeedClock.instant());
         boolean sent=connector.trySend("{\"action\":\"feed\",\"key\":[\""+mode+"\"],\"value\":[\""+key+"\"]}");
         if(sent) {
             sentFeeds.add(ref);

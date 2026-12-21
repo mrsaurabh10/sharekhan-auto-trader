@@ -154,6 +154,11 @@ public class WebSocketClientService  {
             JsonNode json = OBJECT_MAPPER.readTree(message);
             if (json.has("message") && "feed".equalsIgnoreCase(json.get("message").asText())) {
                 for(JsonNode row:feedRows(json.get("data")))processFeed(row,json.path("timestamp").asText(null));
+            } else if ("indices".equalsIgnoreCase(json.path("message").asText())) {
+                // Sharekhan sends the initial snapshot as "feed" and ongoing index updates as "indices".
+                for (JsonNode row : feedRows(json.get("data"))) {
+                    if (validIndexUpdate(row)) processFeed(row, json.path("timestamp").asText(null));
+                }
             } else if (json.has("message")  && "ack".equalsIgnoreCase(json.get("message").asText()) ) {
                 JsonNode data = json.get("data");
                 if (data == null) {
@@ -169,6 +174,22 @@ public class WebSocketClientService  {
          } catch (Exception e) {
             log.error("❌ Failed to parse WebSocket message", e);
          }
+    }
+
+    private static boolean validIndexUpdate(JsonNode row) {
+        int code = row.path("scripCode").asInt(-1);
+        String exchange = QuotePayloadParser.exchange(row);
+        if (!row.path("scripCode").asText().equals(Integer.toString(code))
+                || exchange == null || !org.com.sharekhan.appng.AppInstrument.indexFeed(code, exchange)
+                || (row.has("idxCode") && !row.path("idxCode").asText().equals(Integer.toString(code)))) return false;
+        double price = row.path("ltp").asDouble(Double.NaN);
+        if (!Double.isFinite(price) || price <= 0) return false;
+        if (row.has("lastUpdTime")) {
+            long now = java.time.Instant.now().getEpochSecond();
+            long updated = row.path("lastUpdTime").asLong(-1);
+            if (updated < now - 15 || updated > now + 2) return false;
+        }
+        return true;
     }
 
     static java.util.List<JsonNode> feedRows(JsonNode data){
