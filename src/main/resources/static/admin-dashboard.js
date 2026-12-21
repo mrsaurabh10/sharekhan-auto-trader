@@ -2318,7 +2318,9 @@
     select.replaceChildren(new Option(userId ? 'Loading broker accounts...' : 'Select a user first',''));
     if(!userId)return;
     try {
-      const brokers=await fetchJson(brokerListUrl(userId));
+      const configuredBrokers=await fetchJson(brokerListUrl(userId));
+      const btst = document.getElementById('strategyTemplate')?.value === 'FNO_BTST_ATM_CE';
+      const brokers = btst ? configuredBrokers.filter(b => String(b.brokerName).toUpperCase() === 'SIMULATOR' && b.active) : configuredBrokers;
       if(sequence!==strategyBrokerLoadSeq || String(window.selectedUserId)!==String(userId))return;
       select.replaceChildren(new Option(brokers.length ? 'Choose a broker account' : 'No broker accounts configured',''));
       brokers.forEach(b=>select.append(new Option((b.brokerName || 'Broker')+' · '+(b.clientCode || 'Account '+b.id)+(b.tradingEnabled ? '' : ' (trading disabled)'),String(b.id))));
@@ -2474,7 +2476,7 @@
     };
     const automaticUniverseTemplate = function () {
       const id = (templateSelect && templateSelect.value ? templateSelect.value : '').trim().toUpperCase();
-      return id === 'STOCK_0925_MOVER_ATR_BREAKOUT' || id === 'FNO_0925_MOVER_ATR_BREAKOUT' || id === 'MARKETAUX_SENTIMENT_SWING_ATR';
+      return id === 'STOCK_0925_MOVER_ATR_BREAKOUT' || id === 'FNO_0925_MOVER_ATR_BREAKOUT' || id === 'MARKETAUX_SENTIMENT_SWING_ATR' || id === 'FNO_BTST_ATM_CE';
     };
     const updateSymbolInput = function () {
       if (!symbolInput) return;
@@ -2488,8 +2490,12 @@
       if (profitInput) {profitInput.disabled = true;profitInput.value='';}
       window.StrategyRunView?.resetRisk(document.getElementById('adminRunRisk'));
       const mode=document.querySelector('#adminRunRisk [data-risk-field=amountMode]');if(mode)mode.value=timedStraddle?'PER_LOT':'TOTAL';
+      const btst = templateSelect?.value === 'FNO_BTST_ATM_CE';
       const sameDayInput = document.getElementById('strategyIntraday');
-      if (sameDayInput) { sameDayInput.disabled = timedStraddle || naturalGas || niftyThree || adxDmi; if (timedStraddle || naturalGas || niftyThree || adxDmi) sameDayInput.checked = true; }
+      if (sameDayInput) {
+        sameDayInput.disabled = timedStraddle || naturalGas || niftyThree || adxDmi || btst;
+        if (sameDayInput.disabled) sameDayInput.checked = !btst;
+      }
       const automatic = automaticUniverseTemplate();
       const btp = isSpotBigTradePlus();
       symbolInput.disabled = automatic;
@@ -2505,7 +2511,7 @@
       }
       window.StrategyRunView.averagingHelp(document.getElementById('adminRunRisk'),averaging);
       window.StrategyRunView.niftyThreeHelp(document.getElementById('adminRunRisk'),niftyThree);
-      document.querySelectorAll('#adminRunRisk [data-risk-field]').forEach(field=>{field.readOnly=averaging || niftyThree || adxDmi;if(field.tagName==='SELECT')field.disabled=averaging || niftyThree || adxDmi;});
+      document.querySelectorAll('#adminRunRisk [data-risk-field]').forEach(field=>{field.readOnly=averaging || niftyThree || adxDmi || btst;if(field.tagName==='SELECT')field.disabled=averaging || niftyThree || adxDmi || btst;});
       if(averaging){
         document.querySelector('#adminRunRisk [data-risk-field=maxLoss]').value='3000';
         document.querySelector('#adminRunRisk [data-risk-field=profitTarget]').value='1250';
@@ -2523,7 +2529,10 @@
         : 'e.g. NIFTY, RELIANCE; use commas/new lines for manual F&O lists';
     };
     if (templateSelect) {
-      templateSelect.addEventListener('change', updateSymbolInput);
+      templateSelect.addEventListener('change', () => {
+        updateSymbolInput();
+        loadStrategyBrokers(window.selectedUserId);
+      });
       updateSymbolInput();
     }
     if (refreshBtn) {

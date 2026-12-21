@@ -79,10 +79,20 @@ public class UserTradingAccess {
             if (target != null && (!positive(target) || target <= request.getEntryPrice())) throw new ResponseStatusException(BAD_REQUEST, "For a buy order, targets must be above entry");
     }
     private boolean positive(Double number) { return number != null && Double.isFinite(number) && number > 0; }
+    public void requireOwnedActiveSimulator(Long userId, Long brokerId) {
+        var broker = brokers.findById(brokerId == null ? -1L : brokerId)
+                .filter(account -> userId != null && userId.equals(account.getAppUserId()))
+                .orElseThrow(() -> new AccessDeniedException("Choose your own Simulator account"));
+        if (!Boolean.TRUE.equals(broker.getActive()) || !"SIMULATOR".equalsIgnoreCase(broker.getBrokerName()))
+            throw new ResponseStatusException(BAD_REQUEST, "Choose an active owned Simulator account");
+    }
+
     public void scope(StrategyApplyRequest request) {
         if (current.isAdmin()) return;
         request.setUserId(current.requireAppUserId());
-        if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(request.getTemplateId())
+        if (org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(request.getTemplateId())) {
+            requireOwnedActiveSimulator(request.getUserId(), request.getBrokerCredentialsId());
+        } else if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(request.getTemplateId())
                 && !org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.generic(request)) {
             var broker=owned(request.getBrokerCredentialsId());
             if(!Boolean.TRUE.equals(broker.getActive()) || !"SIMULATOR".equalsIgnoreCase(broker.getBrokerName()))

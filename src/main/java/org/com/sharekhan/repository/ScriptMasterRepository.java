@@ -63,6 +63,10 @@ public interface ScriptMasterRepository extends JpaRepository<ScriptMasterEntity
             + "AND UPPER(s.exchange) IN ('NF', 'NFO')")
     List<String> findDistinctOptionStockUnderlyingSymbols();
 
+    @Query("select s from ScriptMasterEntity s where upper(s.tradingSymbol)=:symbol and upper(s.optionType)='CE' "
+            + "and upper(s.instrumentType)='OS' and upper(s.exchange) in ('NF','NFO') and s.expiry is not null")
+    List<ScriptMasterEntity> findBtstStockCalls(@Param("symbol") String symbol);
+
     List<ScriptMasterEntity> findByExchange(String exchange);
 
     @Query("SELECT DISTINCT s.strikePrice FROM ScriptMasterEntity s WHERE s.exchange = :exchange AND s.tradingSymbol = :instrument AND s.strikePrice IS NOT NULL")

@@ -97,6 +97,15 @@ public class SimulatorBrokerService implements ModifiableEntryBrokerService {
         batmanConsumed.put(key,used+trade.getQuantity());return price;
     }
 
+    private double btstFill(TriggeredTradeSetupEntity trade, double fallback, boolean entry) {
+        if (!org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(trade.getSource())) return fallback;
+        var quote = batmanBooks.book(trade.getScripCode(), trade.getExchange(), entry, trade.getQuantity(), entry ? 0.05 : 1.0);
+        if (!org.com.sharekhan.strategy.batman.BatmanBooks.valid(quote, java.time.Instant.now())
+                || (entry && quote.getBestAsk() > trade.getEntryPrice() + 1e-7))
+            throw new org.com.sharekhan.exception.EntryNotReadyException("BTST Simulator is waiting for a fresh executable option quote");
+        return entry ? quote.getBestAsk() : quote.getBestBid();
+    }
+
     @Override
     public boolean supportsMcxOptions() { return true; }
 
@@ -107,6 +116,7 @@ public class SimulatorBrokerService implements ModifiableEntryBrokerService {
 
     @Override
     public OrderPlacementResult placeOrder(TriggeredTradeSetupEntity trade, BrokerContext context, double ltp) {
+        ltp = btstFill(trade, ltp, true);
         ltp = batmanFill(trade,adxFill(trade,naturalGasFill(trade, ltp, true),true),true);
         log.info("🚀 [SIMULATOR] Placing {} entry order for {} at {}", TradeSide.entry(trade), trade.getSymbol(), ltp);
         String orderId = "SIM-" + java.util.UUID.randomUUID();
@@ -149,6 +159,7 @@ public class SimulatorBrokerService implements ModifiableEntryBrokerService {
 
     @Override
     public OrderPlacementResult placeExitOrder(TriggeredTradeSetupEntity trade, BrokerContext context, double exitPrice) {
+        exitPrice = btstFill(trade, exitPrice, false);
         exitPrice = batmanFill(trade,adxFill(trade,naturalGasFill(trade, exitPrice, false),false),false);
         log.info("🚀 [SIMULATOR] Placing {} exit order for {} at {}", TradeSide.exit(trade), trade.getSymbol(), exitPrice);
         String orderId = "SIM-EXIT-" + java.util.UUID.randomUUID();

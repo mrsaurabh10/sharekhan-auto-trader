@@ -38,7 +38,7 @@ public class IndicatorService {
         return Math.max(EMA_PERIOD, ADX_PERIOD * 2 + 1);
     }
 
-    private double[] computeSupertrend(List<StrategyCandle> candles, int period, double multiplier) {
+    double[] computeSupertrend(List<StrategyCandle> candles, int period, double multiplier) {
         int n = candles.size();
         double[] atr = computeAtr(candles, period);
         double[] supertrend = filledNaN(n);
@@ -99,7 +99,7 @@ public class IndicatorService {
         return atr;
     }
 
-    private double[] computeRsi(List<StrategyCandle> candles, int period) {
+    double[] computeRsi(List<StrategyCandle> candles, int period) {
         int n = candles.size();
         double[] rsi = filledNaN(n);
         if (n <= period) {
@@ -137,7 +137,7 @@ public class IndicatorService {
         return 100.0d - (100.0d / (1.0d + rs));
     }
 
-    private double[] computeEma(List<StrategyCandle> candles, int period) {
+    double[] computeEma(List<StrategyCandle> candles, int period) {
         int n = candles.size();
         double[] ema = filledNaN(n);
         if (n < period) {

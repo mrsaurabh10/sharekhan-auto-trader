@@ -115,6 +115,28 @@ class StrategyRunServiceTest {
         position.setTradeCost(Double.NaN);assertThat(service.view(am).pnl().estimatedNet()).isNull();
     }
 
+    @Test void btstCarriesThroughTheWeekendAndSquaresOffAt0920() {
+        var friday = LocalDate.of(2026, 12, 18);
+        var monday = friday.plusDays(3);
+        am.setTemplateId(org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID);
+        am.setTradingDay(friday);
+        var calendar = mock(NseMarketCalendar.class);
+        when(calendar.isTradingDay(friday)).thenReturn(true);
+        when(calendar.isTradingDay(monday)).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "btstCalendar", calendar);
+        when(runs.findByStatusIn(anyList())).thenReturn(List.of(am));
+        when(trades.findByStrategyRunId("am")).thenReturn(List.of(leg(1, TriggeredTradeStatus.EXECUTED)));
+
+        service.monitor(friday.atTime(15, 30));
+        service.monitor(friday.plusDays(1).atTime(9, 20));
+        service.monitor(monday.atTime(9, 19, 59));
+        verifyNoInteractions(execution);
+
+        service.monitor(monday.atTime(9, 20));
+        verify(runs).requestClose("am", "BTST_NEXT_SESSION_EXIT", monday.atTime(9, 20));
+        verify(execution).squareOffStrategyRunTrade(1L, "am", "BTST_NEXT_SESSION_EXIT");
+    }
+
     private void naturalGasRun() {
         am.setTemplateId(org.com.sharekhan.strategy.mcx.NaturalGasSession.TEMPLATE);
         am.setTradingDay(LocalDate.of(2026,10,26));

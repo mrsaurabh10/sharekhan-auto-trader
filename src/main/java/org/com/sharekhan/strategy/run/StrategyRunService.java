@@ -23,6 +23,8 @@ public class StrategyRunService {
     private final TradeExecutionService execution;
     private final StrategySubscriptionService subscriptions;
     @org.springframework.beans.factory.annotation.Autowired
+    private org.com.sharekhan.service.NseMarketCalendar btstCalendar;
+    @org.springframework.beans.factory.annotation.Autowired
     private org.com.sharekhan.repository.BatmanBasketRepository batmanBaskets;
     private final StrategyRunRiskEngine risk=new StrategyRunRiskEngine();
     private static final Set<TriggeredTradeStatus> FLAT=EnumSet.of(TriggeredTradeStatus.REJECTED,TriggeredTradeStatus.CANCELLED,TriggeredTradeStatus.FAILED,TriggeredTradeStatus.COMPLETED,TriggeredTradeStatus.EXITED_SUCCESS);
@@ -88,6 +90,16 @@ public class StrategyRunService {
         if(time.toLocalTime().isBefore(LocalTime.of(9,0)) || !time.toLocalTime().isBefore(LocalTime.of(23,30))) return;
         for(var run:runs.findByStatusIn(List.of("OPEN","CLOSING"))) {
             try {
+                if (org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equals(run.getTemplateId())) {
+                    if (!btstCalendar.isTradingDay(time.toLocalDate()) || time.toLocalTime().isBefore(LocalTime.of(9,15))
+                            || !time.toLocalTime().isBefore(LocalTime.of(15,45))) continue;
+                    if (run.getTradingDay().isBefore(time.toLocalDate())
+                            && !time.toLocalTime().isBefore(org.com.sharekhan.strategy.FnoBtstRules.EXIT)) {
+                        runs.requestClose(run.getId(),"BTST_NEXT_SESSION_EXIT",time);
+                    }
+                    runs.findById(run.getId()).filter(latest -> "CLOSING".equals(latest.getStatus())).ifPresent(this::reconcile);
+                    continue;
+                }
                 boolean naturalGas=org.com.sharekhan.strategy.mcx.NaturalGasSession.isTemplate(run.getTemplateId())
                         || org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.commoditySelection(run.getTemplateId(),run.getExchange());
                 if (naturalGas) {

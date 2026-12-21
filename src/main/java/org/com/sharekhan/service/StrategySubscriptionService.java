@@ -19,6 +19,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
@@ -72,6 +73,10 @@ public class StrategySubscriptionService {
     public StrategySubscriptionEntity start(StrategyApplyRequest request) {
         validate(request);
         String templateId = request.getTemplateId().trim().toUpperCase(Locale.ROOT);
+        if (org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equals(templateId)) {
+            strategyTemplateService.validateConfiguration(request);
+            org.com.sharekhan.strategy.FnoBtstAtmCallStrategy.configure(request);
+        }
         String symbol = isAutomaticUniverseTemplate(templateId)
                 ? "FNO_UNIVERSE"
                 : request.getSymbol().trim().toUpperCase(Locale.ROOT);
@@ -162,7 +167,15 @@ public class StrategySubscriptionService {
         evaluateBatch(active.stream().filter(s -> !org.com.sharekhan.strategy.mcx.NaturalGasSession.isTemplate(s.getTemplateId()))
                 .filter(s -> !org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(s.getTemplateId()))
                 .filter(s -> !org.com.sharekhan.strategy.adxdmi.AdxDmiRules.TEMPLATE.equalsIgnoreCase(s.getTemplateId()))
-                .filter(s -> !org.com.sharekhan.strategy.batman.BatmanRules.TEMPLATE.equalsIgnoreCase(s.getTemplateId())).toList());
+                .filter(s -> !org.com.sharekhan.strategy.batman.BatmanRules.TEMPLATE.equalsIgnoreCase(s.getTemplateId()))
+                .filter(s -> !org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(s.getTemplateId())).toList());
+    }
+
+    @Scheduled(cron = "0 15 15 * * MON-FRI", zone = "Asia/Kolkata")
+    public void evaluateBtstStrategies() {
+        if (!nseMarketCalendar.isTradingDay(LocalDate.now(MARKET_ZONE))) return;
+        evaluateBatch(repository.findByStatusInOrderByIdDesc(List.of(ACTIVE, TRIGGERED)).stream()
+                .filter(s -> org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(s.getTemplateId())).toList());
     }
 
     /** MCX is evaluated independently of the NSE calendar and afternoon entry cutoff. */
@@ -389,7 +402,8 @@ public class StrategySubscriptionService {
     private boolean isAutomaticUniverseTemplate(String templateId) {
         return Stock0925MoverAtrBreakoutStrategy.TEMPLATE_ID.equalsIgnoreCase(templateId == null ? "" : templateId.trim())
                 || isFnoMoverTemplate(templateId)
-                || MarketauxSentimentSwingAtrStrategy.TEMPLATE_ID.equalsIgnoreCase(templateId);
+                || MarketauxSentimentSwingAtrStrategy.TEMPLATE_ID.equalsIgnoreCase(templateId)
+                || org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(templateId);
     }
 
     private boolean isContinuousFnoTemplate(String templateId) {
