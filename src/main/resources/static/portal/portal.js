@@ -201,7 +201,7 @@
           $('#subscriptionRunRisk').querySelector('[data-risk-field=maxLoss]').value='2500';
         }
         const averaging = template.id === 'MCX_NATURALGAS_TREND_AVERAGING';
-        f.elements.lots.readOnly = averaging || adxDmi;
+        f.elements.lots.readOnly = averaging;
         window.StrategyRunView.averagingHelp($('#subscriptionRunRisk'),averaging);
         window.StrategyRunView.niftyThreeHelp($('#subscriptionRunRisk'),niftyThree);
         $('#subscriptionRunRisk').querySelectorAll('[data-risk-field]').forEach(field=>{field.readOnly=averaging || niftyThree || adxDmi;if(field.tagName==='SELECT')field.disabled=averaging || niftyThree || adxDmi;});
@@ -262,7 +262,8 @@
     if (body.templateId === 'ADX_DMI_FIXED_PARTIALS') {
       body.symbol=String(body.symbol || '').trim().toUpperCase();
       if (!body.symbol) throw new Error('Enter the underlying symbol.');
-      body.intraday=true;body.lots=3;body.riskSettings=null;
+      if (![1, 3].includes(body.lots)) throw new Error('Choose 1 lot at 1R or 3 lots at 1R/2R/3R.');
+      body.intraday=true;body.riskSettings=null;
     }
     if (body.templateId === 'NIFTY_THREE_CANDLE_ATM') {
       Object.assign(body,state.strategyInstrumentPicker.selection());

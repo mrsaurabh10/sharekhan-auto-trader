@@ -2007,7 +2007,8 @@ public class TradeExecutionService {
 
     /** Three independent one-lot requests, admitted together; each uses the standard execution path. */
     public List<TriggerTradeRequestEntity> executeAdxDmiRequests(List<TriggerRequest> orders) {
-        if(orders==null || orders.size()!=3)throw new InvalidTradeRequestException("ADX requires three independent requests");
+        if (orders == null || (orders.size() != 1 && orders.size() != 3))
+            throw new InvalidTradeRequestException("ADX requires one or three independent requests");
         var first=orders.getFirst();
         for(var order:orders){
             if(!org.com.sharekhan.strategy.adxdmi.AdxDmiRules.premium(order.getSource()) || !Integer.valueOf(1).equals(order.getQuantity())
@@ -2026,7 +2027,7 @@ public class TradeExecutionService {
                 preparedStrategyEntriesInFlight.add(saved.getId());protectedIds.add(saved.getId());
                 return saved;
             });
-            if(!admission.created())return admission.requests();
+            if (!admission.created()) return List.of();
             log.info("ADX batch admitted; requests={}; recovery protected until batch completes",protectedIds);
             var completed=new ArrayList<TriggerTradeRequestEntity>();
             try {

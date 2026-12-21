@@ -9,6 +9,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AdxDmiIndexExitRulesTest {
     static final LocalDateTime START=LocalDateTime.of(2026,11,11,10,0);
+    @Test void singleLotUsesOnlyTheFirstTargetForBothDirections() {
+        for (int direction : List.of(1, -1)) {
+            var signal = new AdxDmiRules.Signal(direction, START, 100, direction == 1 ? 90 : 110,
+                    new AdxDmiRules.Reading(30, 10, 30));
+            var plan = AdxDmiIndexPlan.create(50, 100, signal, .05);
+            var request = new StrategyApplyRequest();
+            request.setSymbol("SENSEX");
+            request.setLots(1);
+            AdxDmiStrategy.validate(request);
+            var orders = AdxDmiStrategy.orders(request, signal,
+                    AdxDmiStrategyTest.option(12, signal.side(), "17/11/2026", 100), 44, plan,
+                    AdxDmiGreeks.Reading.fallback("TEST"));
+            assertEquals(1, orders.size());
+            var order = orders.getFirst();
+            assertEquals(1, order.getLots());
+            assertEquals(1, order.getQuantity());
+            assertEquals(plan.t1(), order.getTarget1());
+            assertEquals(signal.stop(), order.getStopLoss());
+            assertEquals(15, order.getExecutionSettings().getTimeExitMinutes());
+            assertNull(order.getTarget2());
+            assertNull(order.getTarget3());
+        }
+    }
+
     @Test void threeIndependentBuyRequestsKeepPremiumEntryAndDirectionalIndexLevels() {
         for(int direction:List.of(1,-1)) {
             var signal=new AdxDmiRules.Signal(direction,START,100, direction==1?90:110,new AdxDmiRules.Reading(30,10,30));
