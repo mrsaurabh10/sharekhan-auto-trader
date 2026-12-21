@@ -24,12 +24,13 @@ public class AdxDmiStrategy implements StrategyEvaluator {
     @org.springframework.beans.factory.annotation.Value("${app.strategy.adx-dmi.fallback-spot-tick:0.05}")
     private double fallbackSpotTick=0.05;
     private static final StrategyMetadata META=new StrategyMetadata(AdxDmiRules.TEMPLATE,"ADX / DMI Fixed Partials",
-            "Symbol input, 5m ADX(14,14)>25; dominant DI>25, opposite DI<20. Maximum two entered setups per symbol/account per IST day; each setup has three separate one-lot requests at 1R/2R/3R, fixed index SL throughout. Next-bar breakout by one underlying tick. Exit remaining lots if index T1 is not observed within 15 minutes of the first fill. Entries before noon IST; square-off 15:20. ATM option executes at its own quoted premium. Skip the first opening candle; selected account executes through the standard order engine.","AUTO");
+            "Symbol input, 5m ADX(14,14)>25; dominant DI>25, opposite DI<20. Maximum two entered setups per symbol/account per IST day; choose one lot at 1R or three separate lots at 1R/2R/3R, fixed index SL throughout. Next-bar breakout by one underlying tick. Exit remaining lots if index T1 is not observed within 15 minutes of the first fill. Entries before noon IST; square-off 15:20. ATM option executes at its own quoted premium. Skip the first opening candle; selected account executes through the standard order engine.","AUTO");
     @Override public StrategyMetadata metadata(){return META;}
     public static void validate(StrategyApplyRequest r){
         r.setTemplateId(AdxDmiRules.TEMPLATE);r.setSymbol(AdxDmiRules.symbol(r.getSymbol()));r.setIntraday(true);
-        if(r.getLots()!=null && r.getLots()!=3)throw new IllegalArgumentException("This strategy requires three equal lots");
-        r.setLots(3);r.setSource(AdxDmiRules.PREMIUM_SOURCE);
+        if (r.getLots() == null) r.setLots(3);
+        if (r.getLots() != 1 && r.getLots() != 3) throw new IllegalArgumentException("Choose 1 lot at 1R or 3 lots at 1R/2R/3R");
+        r.setSource(AdxDmiRules.PREMIUM_SOURCE);
         var risk=r.getRiskSettings();
         if(risk!=null && (risk.getMaxLoss()!=null || risk.getProfitTarget()!=null || risk.getTrailActivation()!=null || risk.getSlStepProfit()!=null))
             throw new IllegalArgumentException("Frozen comparison uses the original signal stop and no additional run exits");
@@ -75,17 +76,19 @@ public class AdxDmiStrategy implements StrategyEvaluator {
             var plan=AdxDmiIndexPlan.create(book.getBestAsk(),q.getLastTradedPrice(),signal,optionTick);
             var orders=orders(r,signal,option,spot.getScripCode(),plan,reading);
             var requests=feeds.executeAdxDmiRequests(orders);
-            if(requests.size()!=3)return waitFor(symbol,"This signal was already processed; waiting for the next qualifying candle");
+            if(requests.size()!=orders.size())return waitFor(symbol,"This signal was already processed; waiting for the next qualifying candle");
             var req=requests.getFirst();
             return StrategyApplyResponse.builder().templateId(META.id()).symbol(symbol).direction(signal.side()).status("triggered")
-                    .message("Three separate one-lot option BUY requests with the same fixed index SL and index targets 1R/2R/3R; no-T1 timeout 15 minutes. Delta audit: "+reading.source()).tradeRequest(req).breakoutClose(q.getLastTradedPrice()).build();
+                    .message((orders.size() == 1 ? "One lot at 1R" : "Three lots at 1R/2R/3R")
+                            + "; fixed index SL, no-T1 timeout 15 minutes. Delta audit: " + reading.source()).tradeRequest(req).breakoutClose(q.getLastTradedPrice()).build();
         }catch(IllegalStateException waiting){return waitFor(symbol,waiting.getMessage());}
     }
     static List<TriggerRequest> orders(StrategyApplyRequest r,AdxDmiRules.Signal signal,ScriptMasterEntity option,int spotCode,
             AdxDmiIndexPlan plan,AdxDmiGreeks.Reading reading){
         var orders=new ArrayList<TriggerRequest>();
         String timeGroup=java.util.UUID.randomUUID().toString();
-        for(int leg=1;leg<=3;leg++){
+        int legs = Objects.requireNonNullElse(r.getLots(), 3);
+        for(int leg=1;leg<=legs;leg++){
             var order=order(r,signal,option,spotCode,plan,reading);
             var settings=new org.com.sharekhan.execution.TradeExecutionSettings();
             settings.setMarketableEntry(true);settings.setRequireDisplayedDepth(false);

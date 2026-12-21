@@ -2499,7 +2499,7 @@
       const lotsInput = document.getElementById('strategyLots');
       const averaging = String((templateSelect && templateSelect.value) || '') === 'MCX_NATURALGAS_TREND_AVERAGING';
       if (lotsInput) {
-        lotsInput.readOnly=averaging || adxDmi;
+        lotsInput.readOnly=averaging;
         if(averaging){lotsInput.value='4';lotsInput.dataset.averagingDefault='true';}
         else if(lotsInput.dataset.averagingDefault){lotsInput.value='1';delete lotsInput.dataset.averagingDefault;}
       }

@@ -49,6 +49,10 @@ public class StrategyEnrollmentService {
             var subscription = existing.get();
             if ("PAUSED".equals(subscription.getStatus()))
                 throw new IllegalArgumentException("This strategy is paused. Resume the existing subscription to keep its settings and history.");
+            if (org.com.sharekhan.strategy.adxdmi.AdxDmiRules.TEMPLATE.equalsIgnoreCase(templateId)
+                    && !Objects.equals(Objects.requireNonNullElse(subscription.getLots(), 3), request.getLots())) {
+                throw new IllegalArgumentException("Cancel the existing ADX subscription before changing its lot count.");
+            }
             subscription.setRiskSettings(risk);
             if (niftyThree) subscription.setLots(request.getLots());
             if (straddle) {

@@ -316,8 +316,8 @@ class TradeExecutionServiceBrokerSideEntryTest {
         }
     }
 
-    @ParameterizedTest @org.junit.jupiter.params.provider.CsvSource({"false,false","true,false","false,true","true,true"})
-    void adxExecutesThreeIndependentRequestsThroughTheSelectedAdapter(boolean simulator,boolean indexExits){
+    @ParameterizedTest @org.junit.jupiter.params.provider.CsvSource({"false,false,3","true,false,3","false,true,3","true,true,3","false,true,1","true,true,1"})
+    void adxExecutesRequestedLotsThroughTheSelectedAdapter(boolean simulator,boolean indexExits,int legs){
         var ctx=new TestContext(OrderPlacementResult.builder().success(true).build());if(simulator)ctx.useSimulatorBroker();
         configureFiveAttemptPolicy(ctx);configureTightFreshQuote(ctx,226.50,226.60,226.55);
         ctx.service=org.mockito.Mockito.spy(ctx.service);
@@ -327,14 +327,14 @@ class TradeExecutionServiceBrokerSideEntryTest {
         var admission=mock(org.com.sharekhan.strategy.adxdmi.AdxDmiEntryAdmission.class);
         ReflectionTestUtils.setField(ctx.service,"adxAdmission",admission);
         var orders=new java.util.ArrayList<TriggerRequest>();var prepared=new java.util.ArrayList<TriggerTradeRequestEntity>();
-        for(int leg=1;leg<=3;leg++){
+        for(int leg=1;leg<=legs;leg++){
             var input=optionRequest();input.setSource(org.com.sharekhan.strategy.adxdmi.AdxDmiRules.PREMIUM_SOURCE);input.setQuantity(1);
             input.setEntryPrice(226.6);input.setStopLoss(216.6);input.setTarget1(226.6+leg);input.setTarget2(null);input.setTarget3(null);input.setTslEnabled(false);orders.add(input);
             var saved=triggerRequestEntity();saved.setId(76L+leg);saved.setStatus(TriggeredTradeStatus.TRIGGERED);saved.setSource(input.getSource());
             saved.setComment("ADX_SIGNAL=2026-06-02T10:00:CE;ADX_DEADLINE=2026-06-02T10:05;");saved.setEntryPrice(226.6);saved.setStopLoss(216.6);saved.setTarget1(226.6+leg);saved.setTarget2(null);saved.setTarget3(null);saved.setTslEnabled(false);prepared.add(saved);
             when(ctx.triggerRepo.findById(saved.getId())).thenReturn(Optional.of(saved));
         }
-        if(indexExits)for(int i=0;i<3;i++){
+        if(indexExits)for(int i=0;i<legs;i++){
             var input=orders.get(i);var saved=prepared.get(i);
             input.setStopLoss(23000d);input.setTarget1(23020d+20*i);input.setUseSpotForSl(true);input.setUseSpotForTarget(true);
             saved.setStopLoss(input.getStopLoss());saved.setTarget1(input.getTarget1());saved.setUseSpotForSl(true);saved.setUseSpotForTarget(true);
@@ -348,7 +348,7 @@ class TradeExecutionServiceBrokerSideEntryTest {
         });
         when(admission.prepareBatch(org.mockito.ArgumentMatchers.anyList(),any())).thenAnswer(call->{
             java.util.function.Function<TriggerRequest,TriggerTradeRequestEntity> prepare=call.getArgument(1);
-            for(int i=0;i<3;i++){
+            for(int i=0;i<legs;i++){
                 prepare.apply(orders.get(i));
                 // This runs inside admission, before its transaction would commit visible TRIGGERED rows.
                 assertThat(ctx.service.isBrokerTriggerEntryInFlight(77L+i)).isTrue();
@@ -358,15 +358,19 @@ class TradeExecutionServiceBrokerSideEntryTest {
         when(admission.place(any(),any())).thenAnswer(i->((java.util.function.Supplier<?>)i.getArgument(1)).get());
         when(ctx.broker.placeOrder(any(),any(),anyDouble())).thenAnswer(i->{var trade=(TriggeredTradeSetupEntity)i.getArgument(0);
             // A recovery sweep while any leg is placing must skip its not-yet-submitted siblings too.
-            for(long id=77;id<=79;id++)assertThat(ctx.service.isBrokerTriggerEntryInFlight(id)).isTrue();
+            for(long id=77;id<77+legs;id++)assertThat(ctx.service.isBrokerTriggerEntryInFlight(id)).isTrue();
             return OrderPlacementResult.builder().success(true).orderId("ADX-"+trade.getTriggerRequestId()).status("Fully Executed").executedPrice(226.55).build();});
-        assertThat(ctx.service.executeAdxDmiRequests(orders)).hasSize(3);
-        for(long id=77;id<=79;id++)assertThat(ctx.service.isBrokerTriggerEntryInFlight(id)).isFalse();
-        var placed=ArgumentCaptor.forClass(TriggeredTradeSetupEntity.class);verify(ctx.broker,times(3)).placeOrder(placed.capture(),any(),anyDouble());
-        assertThat(placed.getAllValues()).extracting(TriggeredTradeSetupEntity::getTriggerRequestId).containsExactly(77L,78L,79L);
-        assertThat(placed.getAllValues()).extracting(TriggeredTradeSetupEntity::getTarget1).containsExactly(indexExits?23020d:227.6,indexExits?23040d:228.6,indexExits?23060d:229.6);
+        assertThat(ctx.service.executeAdxDmiRequests(orders)).hasSize(legs);
+        for(long id=77;id<77+legs;id++)assertThat(ctx.service.isBrokerTriggerEntryInFlight(id)).isFalse();
+        var placed=ArgumentCaptor.forClass(TriggeredTradeSetupEntity.class);verify(ctx.broker,times(legs)).placeOrder(placed.capture(),any(),anyDouble());
+        assertThat(placed.getAllValues()).extracting(TriggeredTradeSetupEntity::getTriggerRequestId).containsExactlyElementsOf(List.of(77L,78L,79L).subList(0,legs));
+        assertThat(placed.getAllValues()).extracting(TriggeredTradeSetupEntity::getTarget1).containsExactlyElementsOf(orders.stream().map(TriggerRequest::getTarget1).toList());
         assertThat(placed.getAllValues()).allSatisfy(t->{assertThat(t.getStopLoss()).isEqualTo(indexExits?23000d:216.6);assertThat(t.getQuantity()).isEqualTo(50L);assertThat(t.getTslEnabled()).isFalse();});
         assertThat(ctx.savedTrade.get().getEntryPrice()).isEqualTo(226.6);assertThat(ctx.savedTrade.get().getActualEntryPrice()).isEqualTo(226.55);
+        org.mockito.Mockito.doReturn(new org.com.sharekhan.strategy.adxdmi.AdxDmiEntryAdmission.Batch(
+                List.of(prepared.getFirst()), false)).when(admission).prepareBatch(any(), any());
+        assertThat(ctx.service.executeAdxDmiRequests(orders)).isEmpty();
+        verify(ctx.broker, times(legs)).placeOrder(any(), any(), anyDouble());
     }
 
     @Test void adxAdmissionRollbackClearsRecoveryProtectionWithoutSubmittingOrders(){
