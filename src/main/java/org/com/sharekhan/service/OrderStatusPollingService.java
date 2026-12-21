@@ -747,8 +747,10 @@ public class OrderStatusPollingService {
     private boolean reconcileLimitGroup(TriggeredTradeSetupEntity anchor, TriggeredTradeSetupEntity orderTrade,
                                         JSONObject history, String orderId) {
         if (applySharekhanTargetFill(orderTrade, history, orderId)) {
-            if (!appNgLimitGroup.filled(anchor, orderId, orderTrade.getQuantity(),
-                    orderTrade.getExitPrice(), orderTrade.getExitedAt())) return false;
+            var fill = appNgLimitGroup.filled(anchor, orderId, orderTrade.getQuantity(),
+                    orderTrade.getExitPrice(), orderTrade.getExitedAt());
+            if (fill.isEmpty()) return false;
+            notifyCombinedExit(anchor, orderId, fill.get());
             tradeExecutionService.brokerFundsMayBeReleased(anchor);
             tradeExecutionService.releaseOptionFeedIfUnused(anchor.getExchange(), anchor.getScripCode());
             return true;
@@ -758,6 +760,25 @@ public class OrderStatusPollingService {
             case REQUIRES_RECONCILIATION -> appNgLimitGroup.inactiveWithUnconfirmedQuantity(anchor, orderId);
             case UNCONFIRMED -> false;
         };
+    }
+
+    private void notifyCombinedExit(TriggeredTradeSetupEntity trade, String orderId, AppNgLimitGroup.FillSummary fill) {
+        try {
+            StringBuilder body = new StringBuilder(trade.getSymbol());
+            if (trade.getStrikePrice() != null) body.append(" ").append(trade.getStrikePrice());
+            if (trade.getOptionType() != null) body.append(" ").append(trade.getOptionType());
+            if (trade.getExpiry() != null) body.append(" • ").append(trade.getExpiry());
+            body.append("\nStatus: EXITED_SUCCESS")
+                    .append("\nTotal lots: ").append(fill.lots())
+                    .append("\nAvg entry: ₹").append(fill.averageEntry().stripTrailingZeros().toPlainString())
+                    .append("\nExit price: ₹").append(fill.exitPrice().toPlainString())
+                    .append("\nGross P&L: ₹").append(fill.pnl().setScale(2, java.math.RoundingMode.HALF_UP).toPlainString())
+                    .append("\nOrder ID: ").append(orderId);
+            telegramNotificationService.sendTradeMessageForBroker(trade.getAppUserId(), trade.getBrokerCredentialsId(),
+                    "Sharekhan limit exit ✅", body.toString());
+        } catch (Exception failure) {
+            log.warn("Combined exit notification failed for trade {} ({})", trade.getId(), failure.getClass().getSimpleName());
+        }
     }
 
     enum LimitInactivity { UNCONFIRMED, ZERO_FILL, REQUIRES_RECONCILIATION }

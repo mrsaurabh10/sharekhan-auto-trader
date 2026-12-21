@@ -1,5 +1,6 @@
 package org.com.sharekhan.service;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -104,6 +105,9 @@ class OrderStatusPollingServiceSharekhanTargetTest {
 
     @Test
     void liveLimitKeepsMonitoringAfterCancelRejectionAndReleasesOnVerifiedCancellation() {
+        setTime("2026-12-04T04:34:00Z");
+        trade.setSymbol("NATURALGAS");
+        trade.setExchange("MX");
         trade.setSource("app_ng");
         trade.setStatus(TriggeredTradeStatus.EXIT_ORDER_PLACED);
         trade.setExitReason(org.com.sharekhan.appng.AppNgTrading.BROKER_LIMIT_EXIT);
@@ -126,13 +130,16 @@ class OrderStatusPollingServiceSharekhanTargetTest {
 
     @Test
     void combinedLimitMonitorRequiresTheCombinedFillQuantity() {
+        setTime("2026-12-04T04:34:00Z");
+        trade.setSymbol("NATURALGAS");
+        trade.setExchange("MX");
         trade.setSource("app_ng");
         trade.setStatus(TriggeredTradeStatus.EXIT_ORDER_PLACED);
         trade.setExitReason(org.com.sharekhan.appng.AppNgTrading.BROKER_LIMIT_EXIT);
         var group = mock(org.com.sharekhan.appng.AppNgLimitGroup.class);
         ReflectionTestUtils.setField(service, "appNgLimitGroup", group);
         var brokerOrder = TriggeredTradeSetupEntity.builder().id(88L).appUserId(4L).brokerCredentialsId(7L)
-                .symbol("LODHA").exchange("NF").scripCode(109724)
+                .symbol("NATURALGAS").exchange("MX").scripCode(109724)
                 .status(TriggeredTradeStatus.EXIT_ORDER_PLACED).quantity(1250L)
                 .exitOrderId("223232669").build();
         when(group.orderTrade(trade)).thenReturn(brokerOrder);
@@ -141,15 +148,25 @@ class OrderStatusPollingServiceSharekhanTargetTest {
         when(broker.fetchOrderStatus(eq(trade), any(), eq("223232669")))
                 .thenReturn(history("Fully Executed", "223232669", 625, 0), full);
         var time = LocalDateTime.of(2026, 12, 4, 10, 3, 40);
-        when(group.filled(trade, "223232669", 1250L, 84d, time)).thenReturn(true);
+        var telegram = mock(TelegramNotificationService.class);
+        ReflectionTestUtils.setField(service, "telegramNotificationService", telegram);
+        when(group.filled(trade, "223232669", 1250L, 84d, time)).thenReturn(Optional.of(
+                new org.com.sharekhan.appng.AppNgLimitGroup.FillSummary(2, new BigDecimal("85.2500"),
+                        new BigDecimal("84.0"), new BigDecimal("-1562.50"))));
 
         service.monitorOrderStatus(trade);
         var callback = ArgumentCaptor.forClass(Runnable.class);
         verify(scheduler).scheduleWithFixedDelay(callback.capture(), eq(250L), eq(2_000L), eq(TimeUnit.MILLISECONDS));
         callback.getValue().run();
+        verifyNoInteractions(telegram);
         verify(group, never()).filled(any(), anyString(), anyLong(), anyDouble(), any());
         callback.getValue().run();
         verify(group).filled(trade, "223232669", 1250L, 84d, time);
+        var body = ArgumentCaptor.forClass(String.class);
+        verify(telegram).sendTradeMessageForBroker(eq(4L), eq(7L), anyString(), body.capture());
+        assertThat(body.getValue()).contains("EXITED_SUCCESS", "Total lots: 2", "Avg entry: ₹85.25",
+                "Exit price: ₹84.0", "Gross P&L: ₹-1562.50", "Order ID: 223232669");
+        verifyNoMoreInteractions(telegram);
         verify(engine).notifyAppNgPositionChanged(trade);
         verify(timer).cancel(false);
     }
@@ -226,7 +243,7 @@ class OrderStatusPollingServiceSharekhanTargetTest {
     private JSONObject history(String status, String orderId, int filled, int open) {
         return new JSONObject().put("data", new JSONArray().put(new JSONObject()
                 .put("orderId", orderId).put("orderStatus", status).put("scripCode", "109724")
-                .put("exchange", "NF").put("buySell", "S").put("orderQty", 625).put("execQty", filled)
+                .put("exchange", trade.getExchange()).put("buySell", "S").put("orderQty", 625).put("execQty", filled)
                 .put("openQty", open).put("avgPrice", filled > 0 ? "84.00" : "0")
                 .put("updateDate", "2026-12-04 10:03:40")));
     }

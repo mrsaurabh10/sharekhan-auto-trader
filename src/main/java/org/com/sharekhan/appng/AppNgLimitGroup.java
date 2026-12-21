@@ -1,7 +1,9 @@
 package org.com.sharekhan.appng;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.Optional;
 import java.util.List;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
@@ -66,12 +68,17 @@ public class AppNgLimitGroup {
         return true;
     }
 
+    public record FillSummary(int lots, BigDecimal averageEntry, BigDecimal exitPrice, BigDecimal pnl) {}
+
     @Transactional
-    public boolean filled(TriggeredTradeSetupEntity trade, String orderId, long quantity, double price, LocalDateTime time) {
+    public Optional<FillSummary> filled(TriggeredTradeSetupEntity trade, String orderId, long quantity, double price, LocalDateTime time) {
         var legs = lock(trade);
         var anchor = matchingAnchor(legs, trade, EXIT_ORDER_PLACED, orderId);
         if (anchor == null || legs.stream().mapToLong(TriggeredTradeSetupEntity::getQuantity).sum() != quantity
-                || !Double.isFinite(price) || price <= 0 || time == null) return false;
+                || !Double.isFinite(price) || price <= 0 || time == null || quantity <= 0) return Optional.empty();
+        BigDecimal cost = BigDecimal.ZERO;
+        BigDecimal exit = BigDecimal.valueOf(price);
+        int lots = 0;
         for (var leg : legs) {
             Double entry = leg.getActualEntryPrice() != null ? leg.getActualEntryPrice() : leg.getEntryPrice();
             if (entry == null || !Double.isFinite(entry) || entry <= 0)
@@ -79,12 +86,17 @@ public class AppNgLimitGroup {
             leg.setStatus(EXITED_SUCCESS);
             leg.setExitPrice(price);
             leg.setExitedAt(time);
-            leg.setPnl(BigDecimal.valueOf(price).subtract(BigDecimal.valueOf(entry))
-                    .multiply(BigDecimal.valueOf(leg.getQuantity())).doubleValue());
+            var units = BigDecimal.valueOf(leg.getQuantity());
+            var entryCost = BigDecimal.valueOf(entry).multiply(units);
+            cost = cost.add(entryCost);
+            lots = Math.addExact(lots, leg.getLots());
+            leg.setPnl(exit.multiply(units).subtract(entryCost).doubleValue());
             leg.setReason(null);
             leg.setComment("Filled by Sharekhan sell limit " + orderId + " for " + quantity + " units.");
         }
-        return true;
+        var units = BigDecimal.valueOf(quantity);
+        return Optional.of(new FillSummary(lots, cost.divide(units, 4, RoundingMode.HALF_UP),
+                exit, exit.multiply(units).subtract(cost)));
     }
 
     @Transactional

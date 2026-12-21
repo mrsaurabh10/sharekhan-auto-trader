@@ -466,9 +466,14 @@ class AppNgTradingTest {
         assertThat(placed.getQuantity()).isEqualTo(2500);
 
         var now = java.time.LocalDateTime.now();
-        assertThat(limitGroup.filled(placed, "other-order", 3750, 17d, now)).isFalse();
-        assertThat(limitGroup.filled(placed, "12345", 2500, 17d, now)).isFalse();
-        assertThat(limitGroup.filled(placed, "12345", 3750, 17d, now)).isTrue();
+        assertThat(limitGroup.filled(placed, "other-order", 3750, 17d, now)).isEmpty();
+        assertThat(limitGroup.filled(placed, "12345", 2500, 17d, now)).isEmpty();
+        var summary = limitGroup.filled(placed, "12345", 3750, 17d, now).orElseThrow();
+        assertThat(summary.lots()).isEqualTo(3);
+        assertThat(summary.averageEntry()).isEqualByComparingTo("14.6667");
+        assertThat(summary.exitPrice()).isEqualByComparingTo("17");
+        assertThat(summary.pnl()).isEqualByComparingTo("8750");
+        assertThat(limitGroup.filled(placed, "12345", 3750, 17d, now)).isEmpty();
         assertThat(trades.findAllById(List.of(first.getId(), second.getId()))).allSatisfy(leg -> {
             assertThat(leg.getStatus()).isEqualTo(TriggeredTradeStatus.EXITED_SUCCESS);
             assertThat(leg.getExitPrice()).isEqualTo(17d);
