@@ -173,7 +173,7 @@ public class StrategySubscriptionService {
 
     @Scheduled(cron = "0 15 15 * * MON-FRI", zone = "Asia/Kolkata")
     public void evaluateBtstStrategies() {
-        if (!nseMarketCalendar.isTradingDay(LocalDate.now(MARKET_ZONE))) return;
+        if (!org.com.sharekhan.strategy.FnoBtstRules.tradingDay(nseMarketCalendar, LocalDate.now(MARKET_ZONE))) return;
         evaluateBatch(repository.findByStatusInOrderByIdDesc(List.of(ACTIVE, TRIGGERED)).stream()
                 .filter(s -> org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(s.getTemplateId())).toList());
     }

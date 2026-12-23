@@ -23,6 +23,7 @@ public class StockDailyHistoryUpdater {
     private final ApplicationEventPublisher events;
     private final boolean enabled;
     private final Clock clock;
+    @Autowired(required=false) private NseCashDailyHistory nseCashHistory;
     private final AtomicBoolean running=new AtomicBoolean();
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r->{var t=new Thread(r,"saved-stock-history-update");t.setDaemon(true);return t;});
     public record Updated(LocalDate session) { }
@@ -40,6 +41,7 @@ public class StockDailyHistoryUpdater {
         var day=calendar.expected(LocalDateTime.now(clock));if(day==null)return;
         var claim=clock.instant().truncatedTo(ChronoUnit.MICROS);boolean claimed=false;int updated=0,skipped=0,failed=0;String problem=null;
         try {
+            if (nseCashHistory != null) nseCashHistory.refreshRecent(day);
             var members=store.members();if(members.size()!=200)return; // require the verified complete imported universe
             var current=store.currentSymbols(day,calendar);
             if(members.stream().allMatch(m->current.contains(m.symbol())))return;

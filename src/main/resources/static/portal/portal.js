@@ -52,7 +52,7 @@
   function readyBrokers() { return state.brokers.filter(b => ['Sharekhan','Dhan','MStock'].includes(b.brokerName) && b.connected && b.active && b.tradingEnabled); }
   function readyStrategyBrokers() {
     const template = $('#subscriptionForm').elements.templateId.value;
-    if (template === 'FNO_BTST_ATM_CE') return state.brokers.filter(b => String(b.brokerName).toUpperCase() === 'SIMULATOR' && b.active);
+    if (template === 'FNO_BTST_ATM_CE') return [...readyBrokers(), ...state.brokers.filter(b => String(b.brokerName).toUpperCase() === 'SIMULATOR' && b.active)];
     return template==='NIFTY_THREE_CANDLE_ATM'
       ? state.brokers.filter(b=>['SIMULATOR','SHAREKHAN','MSTOCK','DHAN'].includes(String(b.brokerName).toUpperCase()) && b.active)
       : readyBrokers();

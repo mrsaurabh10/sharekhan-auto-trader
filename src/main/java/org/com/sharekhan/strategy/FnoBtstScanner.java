@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.com.sharekhan.analysis.DhanBtstMarketSnapshot;
 import org.com.sharekhan.analysis.DhanDailyHistoryClient;
 import org.com.sharekhan.analysis.StockDailyHistoryStore;
+import org.com.sharekhan.analysis.NseCashDailyHistory;
 import org.com.sharekhan.dhan.DhanInstrumentResolver;
 import org.com.sharekhan.repository.ScriptMasterRepository;
 import org.com.sharekhan.repository.StrategySubscriptionRepository;
@@ -27,6 +28,7 @@ class FnoBtstScanner {
     private final ScriptMasterRepository scripts;
     private final StrategySubscriptionRepository subscriptions;
     private final StockDailyHistoryStore history;
+    private final NseCashDailyHistory officialHistory;
     private final DhanDailyHistoryClient historicalClient;
     private final DhanInstrumentResolver instruments;
     private final DhanBtstMarketSnapshot market;
@@ -36,12 +38,6 @@ class FnoBtstScanner {
     @Value("${app.strategy.fno-btst.unusual-volume-multiple:1.5}")
     private double volumeMultiple;
 
-    @Value("${app.strategy.fno-btst.entry-date:${FNO_BTST_ENTRY_DATE:}}")
-    private String entryDate;
-
-    boolean entryDateAllowed(LocalDate day) {
-        return entryDate == null || entryDate.isBlank() || day.toString().equals(entryDate.trim());
-    }
 
     record Signal(String symbol, double spot, long volume) {}
     record Scan(List<Signal> signals, int evaluated, int universe, boolean marketRejected) {}
@@ -50,15 +46,18 @@ class FnoBtstScanner {
     @Scheduled(cron = "0 30 14 * * MON-FRI", zone = "Asia/Kolkata")
     void prepareDailyHistory() {
         LocalDate day = LocalDate.now(StrategySupport.MARKET_ZONE);
-        if (!entryDateAllowed(day) || !calendar.isTradingDay(day) || !subscriptions.existsByTemplateIdIgnoreCaseAndStatusIn(
+        if (!FnoBtstRules.tradingDay(calendar, day) || !subscriptions.existsByTemplateIdIgnoreCaseAndStatusIn(
                 FnoBtstRules.TEMPLATE_ID, List.of("ACTIVE", "TRIGGERED"))) return;
         LocalDate previous = previousSession(day);
+        officialHistory.refreshRecent(previous);
+        var official = officialHistory.readRecent(previous);
         for (String symbol : scripts.findDistinctOptionStockUnderlyingSymbols()) {
             if (LocalTime.now(StrategySupport.MARKET_ZONE).isAfter(LocalTime.of(15, 5))) break;
             try {
                 var saved = history.read(symbol, previous);
                 if (previous.equals(saved.latest()) && saved.candles().size() >= 50) continue;
                 var identity = instruments.cashIdentity("NC", symbol);
+                if (prepared(saved, identity, official.getOrDefault(symbol, List.of()), previous).isPresent()) continue;
                 var member = new StockDailyHistoryStore.Member(symbol, identity.isin(), day);
                 LocalDate from = saved.candles().size() < 50 ? previous.minusDays(450) : saved.latest().minusDays(7);
                 var fresh = historicalClient.fetch(member, saved, from, previous);
@@ -83,20 +82,19 @@ class FnoBtstScanner {
         var universe = scripts.findDistinctOptionStockUnderlyingSymbols();
         LocalDate previous = previousSession(started.toLocalDate());
         Map<String, Prepared> ready = new LinkedHashMap<>();
+        var official = officialHistory.readRecent(previous);
         for (String symbol : universe) {
             var saved = history.read(symbol, previous);
-            if (!previous.equals(saved.latest()) || saved.candles().size() < 50) continue;
+            if (saved.candles().size() < 50) continue;
             try {
-                if (!instruments.cashIdentity("NC", symbol).instrument().securityId().equals(saved.securityId())) continue;
+                var identity = instruments.cashIdentity("NC", symbol);
+                prepared(saved, identity, official.getOrDefault(symbol, List.of()), previous)
+                        .ifPresent(input -> ready.put(symbol, input));
             } catch (DhanInstrumentResolver.MasterUnavailable unavailable) {
                 throw unavailable;
             } catch (IllegalStateException unmatched) {
                 log.debug("BTST excluded {} because its cash contract could not be matched", symbol);
-                continue;
             }
-            var bars = saved.candles().stream().map(c -> new StrategyCandle(c.date(), c.time(),
-                    c.open(), c.high(), c.low(), c.close(), c.volume())).toList();
-            ready.put(symbol, new Prepared(saved.securityId(), bars));
         }
         if (ready.isEmpty()) return new Scan(List.of(), 0, universe.size(), false);
         String niftyId = instruments.indexIdentity("NIFTY");
@@ -133,6 +131,24 @@ class FnoBtstScanner {
         return new Scan(topByVolume(signals), evaluated, universe.size(), false);
     }
 
+    private Optional<Prepared> prepared(StockDailyHistoryStore.Saved saved, DhanInstrumentResolver.CashIdentity identity,
+                                        List<NseCashDailyHistory.EquityBar> official, LocalDate through) {
+        String id = identity.instrument().securityId();
+        if (saved.candles().size() < 50 || !id.equals(saved.securityId())) return Optional.empty();
+        var bars = new ArrayList<>(saved.candles());
+        for (var row : official) {
+            var last = bars.getLast();
+            if (!row.candle().date().isAfter(last.date())) continue;
+            if (!id.equals(row.securityId()) || !identity.isin().equals(row.isin())
+                    || !last.date().equals(previousSession(row.candle().date()))
+                    || Math.abs(last.close() - row.previousClose()) > identity.instrument().tickSize().doubleValue() + 1e-7) break;
+            bars.add(row.candle());
+        }
+        if (!through.equals(bars.getLast().date())) return Optional.empty();
+        return Optional.of(new Prepared(id, bars.stream().map(c -> new StrategyCandle(c.date(), c.time(),
+                c.open(), c.high(), c.low(), c.close(), c.volume())).toList()));
+    }
+
     static List<Signal> topByVolume(List<Signal> signals) {
         return signals.stream().sorted(Comparator.comparingLong(Signal::volume).reversed()
                 .thenComparing(Signal::symbol)).limit(5).toList();
@@ -158,7 +174,7 @@ class FnoBtstScanner {
     private static boolean positive(double value) { return Double.isFinite(value) && value > 0; }
 
     private LocalDate previousSession(LocalDate day) {
-        do { day = day.minusDays(1); } while (!calendar.isTradingDay(day));
+        do { day = day.minusDays(1); } while (!FnoBtstRules.tradingDay(calendar, day));
         return day;
     }
 }

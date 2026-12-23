@@ -91,7 +91,7 @@ public class StrategyRunService {
         for(var run:runs.findByStatusIn(List.of("OPEN","CLOSING"))) {
             try {
                 if (org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equals(run.getTemplateId())) {
-                    if (!btstCalendar.isTradingDay(time.toLocalDate()) || time.toLocalTime().isBefore(LocalTime.of(9,15))
+                    if (!org.com.sharekhan.strategy.FnoBtstRules.tradingDay(btstCalendar, time.toLocalDate()) || time.toLocalTime().isBefore(LocalTime.of(9,15))
                             || !time.toLocalTime().isBefore(LocalTime.of(15,45))) continue;
                     if (run.getTradingDay().isBefore(time.toLocalDate())
                             && !time.toLocalTime().isBefore(org.com.sharekhan.strategy.FnoBtstRules.EXIT)) {

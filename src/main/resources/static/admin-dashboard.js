@@ -2320,7 +2320,7 @@
     try {
       const configuredBrokers=await fetchJson(brokerListUrl(userId));
       const btst = document.getElementById('strategyTemplate')?.value === 'FNO_BTST_ATM_CE';
-      const brokers = btst ? configuredBrokers.filter(b => String(b.brokerName).toUpperCase() === 'SIMULATOR' && b.active) : configuredBrokers;
+      const brokers = btst ? configuredBrokers.filter(b => ['SIMULATOR','SHAREKHAN','MSTOCK','DHAN'].includes(String(b.brokerName).toUpperCase()) && b.active) : configuredBrokers;
       if(sequence!==strategyBrokerLoadSeq || String(window.selectedUserId)!==String(userId))return;
       select.replaceChildren(new Option(brokers.length ? 'Choose a broker account' : 'No broker accounts configured',''));
       brokers.forEach(b=>select.append(new Option((b.brokerName || 'Broker')+' · '+(b.clientCode || 'Account '+b.id)+(b.tradingEnabled ? '' : ' (trading disabled)'),String(b.id))));

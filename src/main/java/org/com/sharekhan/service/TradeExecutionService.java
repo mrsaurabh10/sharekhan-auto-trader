@@ -702,7 +702,7 @@ public class TradeExecutionService {
         rejectAppNgSource(request);
         if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(request.getSource())
                 && (runCoordinator == null || !runCoordinator.ownsBtstEntry(request)))
-            throw new InvalidTradeRequestException("BTST entries require a scheduled Simulator strategy run");
+            throw new InvalidTradeRequestException("BTST entries require a scheduled strategy run");
         if(runCoordinator!=null) runCoordinator.attach(request);
         if(org.com.sharekhan.strategy.mcx.NaturalGasAveragingStrategy.SOURCE.equalsIgnoreCase(request.getSource()) && request.getStrategyRunId()==null)
             throw new InvalidTradeRequestException("NG averaging entries require a server-owned strategy basket");
@@ -2672,9 +2672,6 @@ public class TradeExecutionService {
             }
 
             BrokerService brokerService = brokerServiceFactory.getService(ctx.getBrokerName());
-            if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(trigger.getSource())
-                    && !Broker.SIMULATOR.getDisplayName().equalsIgnoreCase(ctx.getBrokerName()))
-                throw new InvalidTradeRequestException("F&O BTST requires Simulator");
             if(org.com.sharekhan.strategy.mcx.NaturalGasAveragingStrategy.SOURCE.equalsIgnoreCase(trigger.getSource())
                     && !Broker.SIMULATOR.getDisplayName().equalsIgnoreCase(ctx.getBrokerName()))
                 throw new InvalidTradeRequestException("NG Trend Averaging supports Simulator only");
@@ -3272,7 +3269,8 @@ public class TradeExecutionService {
         OrderPlacementResult lastResult = null;
         String orderId = null;
         EntryOrderSnapshot latestSnapshot = new EntryOrderSnapshot(TradeStatus.NO_RECORDS, 0L, 0L, null);
-        int maxAttempts = chaseEntryUntilExecuted ? 1 : configuredEntryMaxAttempts();
+        int maxAttempts = chaseEntryUntilExecuted || org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(trigger.getSource())
+                ? 1 : configuredEntryMaxAttempts();
         int consecutiveWideSpreads = 0;
         long requestedQuantity = trigger.getQuantity() != null ? trigger.getQuantity() : 0L;
 
@@ -4777,6 +4775,13 @@ public class TradeExecutionService {
             if (price>trigger.getEntryPrice()+.0000001)
                 throw new EntryNotReadyException("Averaging ask exceeds its originally admitted basket budget; no order submitted");
             return price;
+        }
+        if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(trigger.getSource())) {
+            var book = batmanBooks.book(trigger.getScripCode(), trigger.getExchange(), true, trigger.getQuantity());
+            if (!org.com.sharekhan.strategy.batman.BatmanBooks.valid(book, Instant.now())
+                    || book.getBestAsk() > trigger.getEntryPrice() + 1e-7)
+                throw new EntryNotReadyException("BTST requires a fresh ask at or below the entry limit");
+            return alignEntryPrice(trigger, book.getBestAsk(), java.math.RoundingMode.DOWN);
         }
         if(marketableEntry(trigger)) {
             if(!hasFreshEntryBook(diagnostics))throw new EntryNotReadyException("Marketable entry requires a fresh executable book");
@@ -7091,7 +7096,7 @@ public class TradeExecutionService {
     private void requireStrategyEntryAccount(Long user, Long broker, String source) {
         if (onboardingAccess == null) return;
         if (org.com.sharekhan.strategy.FnoBtstRules.SOURCE.equalsIgnoreCase(source))
-            onboardingAccess.requireOwnedActiveSimulator(user, broker);
+            onboardingAccess.requireBtstAccount(user, broker);
         else onboardingAccess.requireOnboardedReady(user, broker);
     }
 
