@@ -32,7 +32,7 @@ class StockDailyHistoryUpdaterTest {
     }
     @Test void disabledOrUnsupportedCalendarNeverStartsProviderWork(){
         var disabled=new StockDailyHistoryUpdater(store,client,new SwingSessions(),events,false,Clock.fixed(now,StockAnalysisService.IST));try{assertThat(disabled.request()).isFalse();verifyNoInteractions(client,store);}finally{disabled.close();}
-        var future=new StockDailyHistoryUpdater(store,client,new SwingSessions(),events,true,Clock.fixed(Instant.parse("2027-01-05T15:00:00Z"),StockAnalysisService.IST));try{future.update();verifyNoInteractions(client,store);}finally{future.close();}
+        var future=new StockDailyHistoryUpdater(store,client,new SwingSessions(),events,true,Clock.fixed(Instant.parse("2028-01-05T15:00:00Z"),StockAnalysisService.IST));try{future.update();verifyNoInteractions(client,store);}finally{future.close();}
     }
     @Test void reportListenerFailureCannotTurnCommittedHistoryIntoFailedUpdate()throws Exception {
         when(store.members()).thenReturn(members());when(store.currentSymbols(eq(day),any())).thenReturn(Set.of());when(store.claim(day,now)).thenReturn(true);

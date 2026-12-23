@@ -87,11 +87,19 @@ public class UserTradingAccess {
             throw new ResponseStatusException(BAD_REQUEST, "Choose an active owned Simulator account");
     }
 
+    public void requireBtstAccount(Long userId, Long brokerId) {
+        var broker = brokers.findById(brokerId == null ? -1L : brokerId)
+                .filter(account -> userId != null && userId.equals(account.getAppUserId()))
+                .orElseThrow(() -> new AccessDeniedException("Choose your own execution account"));
+        if ("SIMULATOR".equalsIgnoreCase(broker.getBrokerName())) requireOwnedActiveSimulator(userId, brokerId);
+        else requireReady(userId, brokerId);
+    }
+
     public void scope(StrategyApplyRequest request) {
         if (current.isAdmin()) return;
         request.setUserId(current.requireAppUserId());
         if (org.com.sharekhan.strategy.FnoBtstRules.TEMPLATE_ID.equalsIgnoreCase(request.getTemplateId())) {
-            requireOwnedActiveSimulator(request.getUserId(), request.getBrokerCredentialsId());
+            requireBtstAccount(request.getUserId(), request.getBrokerCredentialsId());
         } else if(org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.TEMPLATE.equalsIgnoreCase(request.getTemplateId())
                 && !org.com.sharekhan.strategy.nifty.NiftyThreeCandleRules.generic(request)) {
             var broker=owned(request.getBrokerCredentialsId());

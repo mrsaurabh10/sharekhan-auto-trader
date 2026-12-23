@@ -6,8 +6,8 @@ import org.com.sharekhan.dto.StrategyApplyRequest;
 import org.com.sharekhan.dto.StrategyApplyResponse;
 import org.com.sharekhan.dto.TriggerRequest;
 import org.com.sharekhan.entity.ScriptMasterEntity;
-import org.com.sharekhan.enums.Broker;
-import org.com.sharekhan.repository.BrokerCredentialsRepository;
+import org.com.sharekhan.enums.TriggeredTradeStatus;
+import org.com.sharekhan.onboarding.UserTradingAccess;
 import org.com.sharekhan.repository.ScriptMasterRepository;
 import org.com.sharekhan.repository.StrategyRunRepository;
 import org.com.sharekhan.service.NseMarketCalendar;
@@ -31,14 +31,14 @@ public class FnoBtstAtmCallStrategy implements StrategyEvaluator {
     private static final String CE = "CE";
     private static final StrategyMetadata METADATA = new StrategyMetadata(FnoBtstRules.TEMPLATE_ID,
             "F&O BTST ATM Call",
-            "Simulator. Scans NSE F&O stocks at 15:15 IST using daily EMA, RSI, MACD, Supertrend, unusual volume and rising Stoch RSI. Buys ATM calls for up to five qualifying stocks ranked by traded volume and exits the same contract from 09:20 on the next NSE trading day.", CE);
+            "Scans NSE F&O stocks at 15:15 IST using daily EMA, RSI, MACD, Supertrend, unusual volume and rising Stoch RSI. Buys ATM calls for up to five qualifying stocks ranked by traded volume and exits the same contract from 09:20 on the next NSE trading day.", CE);
 
     private final FnoBtstScanner scanner;
     private final StrategySupport support;
     private final SharedMarketDecisions decisions;
     private final NseMarketCalendar calendar;
     private final ScriptMasterRepository scripts;
-    private final BrokerCredentialsRepository brokers;
+    private final UserTradingAccess tradingAccess;
     private final StrategyRunCoordinator coordinator;
     private final StrategyRunRepository runs;
     private final BatmanBooks books;
@@ -56,19 +56,14 @@ public class FnoBtstAtmCallStrategy implements StrategyEvaluator {
     }
 
     public void validateAccount(StrategyApplyRequest request) {
-        if (request.getBrokerCredentialsId() == null || brokers.findById(request.getBrokerCredentialsId())
-                .filter(account -> Boolean.TRUE.equals(account.getActive())
-                        && Objects.equals(account.getAppUserId(), request.getUserId())
-                        && Broker.SIMULATOR.getDisplayName().equalsIgnoreCase(account.getBrokerName())).isEmpty())
-            throw new IllegalArgumentException("Select your Simulator account for F&O BTST.");
+        tradingAccess.requireBtstAccount(request.getUserId(), request.getBrokerCredentialsId());
     }
 
     @Override
     public StrategyApplyResponse apply(StrategyApplyRequest request) {
         validateAccount(request);
         var now = LocalDateTime.now(StrategySupport.MARKET_ZONE);
-        if (!scanner.entryDateAllowed(now.toLocalDate())) return waiting("The configured BTST entry date has ended or is not today.");
-        if (!calendar.isTradingDay(now.toLocalDate()) || !FnoBtstRules.entryWindow(now.toLocalTime()))
+        if (!FnoBtstRules.tradingDay(calendar, now.toLocalDate()) || !FnoBtstRules.entryWindow(now.toLocalTime()))
             return waiting("Waiting for the 15:15 IST scan on the next NSE trading day.");
         if (request.getSubscriptionId() == null) return waiting("Start a background subscription for F&O BTST.");
         if (!runs.findByAppUserIdAndBrokerCredentialsIdAndTemplateIdAndTradingDayOrderByCreatedAtAsc(
@@ -79,10 +74,14 @@ public class FnoBtstAtmCallStrategy implements StrategyEvaluator {
                         && Objects.equals(run.getBrokerCredentialsId(), request.getBrokerCredentialsId())))
             return waiting("F&O BTST already has an active or unresolved run on this account.");
         var scan = decisions.share(METADATA.id(), UNIVERSE, "DAILY", now, () -> scanner.scan(now));
-        if (scan.marketRejected()) return waiting("Nifty is down more than 1%; no paper entry today.");
+        if (scan.marketRejected()) return waiting("Nifty is down more than 1%; no entry today.");
         String coverage = "Evaluated " + scan.evaluated() + "/" + scan.universe() + " NSE F&O stocks. ";
-        if (scan.signals().isEmpty())
+        if (scan.evaluated() == 0) return waiting(coverage + "No stocks had verified prior-session candles and a fresh quote.");
+        if (scan.signals().isEmpty()) {
+            log.info("BTST_SCAN | day={} | subscription={} | coverage={} / {} | ranked=[]",
+                    now.toLocalDate(), request.getSubscriptionId(), scan.evaluated(), scan.universe());
             return waiting(coverage + "No stocks with usable data passed all filters.");
+        }
 
         int lots = request.getLots() == null ? 1 : request.getLots();
         LocalDate exitDay = nextSession(now.toLocalDate());
@@ -99,6 +98,7 @@ public class FnoBtstAtmCallStrategy implements StrategyEvaluator {
         }
         books.prepare(List.copyOf(options.values()));
         var filled = new ArrayList<String>();
+        var pending = new ArrayList<String>();
         var skipped = new ArrayList<String>();
         org.com.sharekhan.entity.TriggerTradeRequestEntity first = null;
         boolean claimed = false;
@@ -144,28 +144,32 @@ public class FnoBtstAtmCallStrategy implements StrategyEvaluator {
             trigger.setBrokerCredentialsId(request.getBrokerCredentialsId());
             try {
                 var order = execution.executeTriggeredTrade(trigger);
-                if (order != null && order.getStatus() == org.com.sharekhan.enums.TriggeredTradeStatus.EXECUTED) {
+                if (order != null && order.getStatus() == TriggeredTradeStatus.EXECUTED) {
                     if (first == null) first = order;
                     filled.add(signal.symbol() + " " + option.getStrikePrice() + " CE " + option.getExpiry());
+                } else if (order != null && (order.getStatus() == TriggeredTradeStatus.PLACED_PENDING_CONFIRMATION
+                        || order.getStatus() == TriggeredTradeStatus.ENTRY_SUBMITTING)) {
+                    if (first == null) first = order;
+                    pending.add(signal.symbol() + " " + option.getStrikePrice() + " CE " + option.getExpiry());
                 } else {
                     skipped.add(signal.symbol() + " (entry unfilled)");
                 }
             } catch (RuntimeException failure) {
-                log.warn("BTST Simulator entry failed for {} on subscription {}: {}",
+                log.warn("BTST entry failed for {} on subscription {}: {}",
                         signal.symbol(), request.getSubscriptionId(), failure.getMessage());
                 skipped.add(signal.symbol() + " (entry unavailable)");
             }
         }
-        return StrategyApplyResponse.builder().status(filled.isEmpty() ? "waiting" : "triggered")
+        return StrategyApplyResponse.builder().status(first == null ? "waiting" : "triggered")
                 .templateId(METADATA.id()).symbol(UNIVERSE).direction(CE).tradeRequest(first)
-                .message(coverage + "Top by volume: " + results + ". Paper fills: " + filled + ". Skipped: " + skipped + ".").build();
+                .message(coverage + "Top by volume: " + results + ". Fills: " + filled + ". Pending: " + pending + ". Skipped: " + skipped + ".").build();
 
     }
 
     private StrategyApplyResponse waiting(String message) { return support.waiting(METADATA, UNIVERSE, message); }
 
     private LocalDate nextSession(LocalDate day) {
-        do { day = day.plusDays(1); } while (!calendar.isTradingDay(day));
+        do { day = day.plusDays(1); } while (!FnoBtstRules.tradingDay(calendar, day));
         return day;
     }
 

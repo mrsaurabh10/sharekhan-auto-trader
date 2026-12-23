@@ -12,6 +12,10 @@ public final class FnoBtstRules {
 
     private FnoBtstRules() {}
 
+    public static boolean tradingDay(org.com.sharekhan.service.NseMarketCalendar calendar, java.time.LocalDate day) {
+        return calendar.isTradingDay(day) && !org.com.sharekhan.analysis.SwingSessions.exchangeHoliday(day);
+    }
+
     public static boolean entryWindow(LocalTime time) {
         return !time.isBefore(SCAN) && time.isBefore(SCAN.plusMinutes(1));
     }
